@@ -1092,6 +1092,7 @@
         let currentUser = null;
         let authMode = 'login'; // 'login' | 'register'
         let activeTab = 'course'; // 'course' | 'forum' | 'spreadsheet'
+        let filterMeeting = 'ALL'; // 'ALL' | 'Pertemuan 1' | 'Pertemuan 2' | ...
         let filterCategory = 'ALL';
 
         /**
@@ -1189,6 +1190,8 @@
             meetings = getDefaultMeetings();
             completedItems = { 'siswa1_p1-1': true, 'siswa1_mat1-ebook': true };
             studentRecords = [...DEFAULT_STUDENT_RECORDS];
+            filterMeeting = 'ALL';
+            filterCategory = 'ALL';
             closeModal();
             showToast('Seluruh data LMS berhasil dikembalikan ke pengaturan awal!', 'success');
             renderApp();
@@ -1267,6 +1270,10 @@
             return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
         }
 
+        function normalizeMeetingTabName(rawTitle) {
+            return (rawTitle || 'Umum').split(':')[0].trim() || 'Umum';
+        }
+
         async function recordAndSyncToGoogleSheets({ meetingTitle, category, itemTitle, scoreOrStatus, detail, itemId }) {
             if (!currentUser) return;
 
@@ -1274,12 +1281,16 @@
                 completedItems[`${currentUser.username}_${itemId}`] = true;
             }
 
+            // Pastikan nama pertemuan bersih (misal: "Pertemuan 1", "Pertemuan 2") agar menjadi 1 sheet per pertemuan
+            const cleanMeetingTitle = normalizeMeetingTabName(meetingTitle);
+
             const newRecord = {
                 id: 'REC-' + Math.floor(1000 + Math.random() * 9000),
                 timestamp: formatNow(),
                 studentName: currentUser.name,
                 studentId: currentUser.idNumber,
-                meetingTitle: meetingTitle.split(':')[0],
+                meetingTitle: cleanMeetingTitle,
+                fullMeetingTitle: meetingTitle || cleanMeetingTitle,
                 category,
                 itemTitle,
                 scoreOrStatus,
@@ -1299,7 +1310,7 @@
                     });
                     newRecord.syncedToSheet = true;
                     sheetConfig.lastSyncTime = newRecord.timestamp;
-                    showToast(`Data "${category}" tersimpan & terkirim ke Google Spreadsheet!`, 'success');
+                    showToast(`Tersimpan ke sheet "${cleanMeetingTitle}" di Google Spreadsheet!`, 'success');
                 } catch (error) {
                     console.error('Webhook error:', error);
                     showToast('Tersimpan di rekap lokal. Periksa kembali URL Google Apps Script.', 'warning');
@@ -1307,7 +1318,7 @@
             } else {
                 newRecord.syncedToSheet = true;
                 sheetConfig.lastSyncTime = newRecord.timestamp;
-                showToast(`Aktivitas "${category}" tercatat di Rekap & siap ekspor Google Sheets!`, 'success');
+                showToast(`Tercatat pada tab "${cleanMeetingTitle}" & siap ekspor Google Sheets!`, 'success');
             }
 
             studentRecords.unshift(newRecord);
@@ -1885,7 +1896,7 @@
                                 ` : `
                                     <div class="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center gap-2">
                                         <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                                        Terhubung Google Sheets
+                                        Terhubung Google Sheets (Per Pertemuan)
                                     </div>
                                 `}
                             </div>
@@ -2192,6 +2203,7 @@
         // A. Modal Pendahuluan & Materi Pembelajaran
         function renderMaterialViewerModal(meeting, sectionKey, item) {
             const label = sectionKey === 'pendahuluan' ? 'Pendahuluan' : 'Materi Pembelajaran';
+            const cleanTab = normalizeMeetingTabName(meeting.title);
             const hasLink = Boolean(item.externalUrl && item.externalUrl.trim());
             const hasDrivePreview = Boolean(item.drivePreviewUrl && item.drivePreviewUrl.trim());
             const hasEmbed = Boolean(item.embedHtml && item.embedHtml.trim());
@@ -2287,7 +2299,7 @@
 
                         <div class="px-6 py-4 bg-stone-50 border-t border-stone-200 flex flex-wrap items-center justify-between gap-3">
                             <span class="text-xs text-stone-500">
-                                <i class="fas fa-table text-emerald-600 mr-1"></i> Progres otomatis tercatat ke Google Spreadsheet
+                                <i class="fas fa-table text-emerald-600 mr-1"></i> Tersimpan otomatis ke Sheet: <strong>${cleanTab}</strong>
                             </span>
                             <div class="flex items-center gap-2">
                                 <button onclick="closeModal()" class="px-4 py-2 rounded-xl border border-stone-300 text-stone-700 text-xs font-semibold hover:bg-stone-100">
@@ -2321,6 +2333,7 @@
         // B. Modal Aktivitas & Project Submission
         function renderSubmissionModal(meeting, sectionKey, item) {
             const isProject = sectionKey === 'project';
+            const cleanTab = normalizeMeetingTabName(meeting.title);
             document.getElementById('modal-root').innerHTML = `
                 <div class="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
                     <div class="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-stone-200 overflow-hidden">
@@ -2358,13 +2371,18 @@
                                 </div>
                             ` : ''}
 
-                            <div class="pt-2 flex items-center justify-end gap-2">
-                                <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-stone-300 text-stone-700 text-xs font-semibold hover:bg-stone-100">
-                                    Batal
-                                </button>
-                                <button type="submit" class="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-stone-950 text-xs font-bold flex items-center gap-1.5 shadow-sm">
-                                    <i class="fas fa-paper-plane"></i> Kirim &amp; Simpan ke Google Sheets
-                                </button>
+                            <div class="pt-2 flex flex-wrap items-center justify-between gap-2">
+                                <span class="text-[11px] text-stone-500">
+                                    <i class="fas fa-table text-emerald-600 mr-1"></i> Target Tab Sheets: <strong>${cleanTab}</strong>
+                                </span>
+                                <div class="flex items-center gap-2">
+                                    <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-stone-300 text-stone-700 text-xs font-semibold hover:bg-stone-100">
+                                        Batal
+                                    </button>
+                                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-stone-950 text-xs font-bold flex items-center gap-1.5 shadow-sm">
+                                        <i class="fas fa-paper-plane"></i> Kirim ke Tab ${cleanTab}
+                                    </button>
+                                </div>
                             </div>
                         </form>
                     </div>
@@ -2408,11 +2426,11 @@
 
         function sanitizeEmbedHtml(rawHtml) {
             if (!rawHtml) return '';
-            // Hapus tag script eksternal dari embed iframe agar tidak mengganggu DOM utama
             return rawHtml.replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '');
         }
 
         function renderGameModal(meeting, item) {
+            const cleanTab = normalizeMeetingTabName(meeting.title);
             const hasEmbed = Boolean(item.embedCode && item.embedCode.trim());
             const hasUrl = Boolean(item.externalUrl && item.externalUrl.trim());
             const embedUrl = hasUrl ? getEmbeddableGameUrl(item.externalUrl) : '';
@@ -2497,7 +2515,7 @@
                                 </div>
                                 <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
                                     <span class="text-[11px] text-stone-500">
-                                        <i class="fas fa-table text-emerald-600 mr-1"></i> Progres bermain otomatis tercatat ke Google Sheets
+                                        <i class="fas fa-table text-emerald-600 mr-1"></i> Tercatat ke Sheet: <strong>${cleanTab}</strong>
                                     </span>
                                     <div class="flex items-center gap-2">
                                         <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-stone-300 text-stone-700 text-xs font-semibold hover:bg-stone-100">
@@ -2536,6 +2554,7 @@
         // C. Modal Evaluasi (Kuis Pilihan Ganda dengan Penilaian Otomatis)
         function renderQuizModal(meeting, item) {
             const questions = item.questions || [];
+            const cleanTab = normalizeMeetingTabName(meeting.title);
             document.getElementById('modal-root').innerHTML = `
                 <div class="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
                     <div class="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-stone-200 overflow-hidden">
@@ -2574,13 +2593,18 @@
                                     </div>
                                 `).join('')}
 
-                                <div class="pt-2 flex items-center justify-end gap-2">
-                                    <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-stone-300 text-stone-700 text-xs font-semibold">
-                                        Batal
-                                    </button>
-                                    <button type="submit" class="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-stone-950 text-xs font-bold flex items-center gap-1.5 shadow-sm">
-                                        <i class="fas fa-check-double"></i> Selesai &amp; Kirim Nilai ke Google Sheets
-                                    </button>
+                                <div class="pt-2 flex flex-wrap items-center justify-between gap-2">
+                                    <span class="text-[11px] text-stone-500">
+                                        <i class="fas fa-table text-emerald-600 mr-1"></i> Nilai dikirim ke Sheet: <strong>${cleanTab}</strong>
+                                    </span>
+                                    <div class="flex items-center gap-2">
+                                        <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl border border-stone-300 text-stone-700 text-xs font-semibold">
+                                            Batal
+                                        </button>
+                                        <button type="submit" class="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-500 text-stone-950 text-xs font-bold flex items-center gap-1.5 shadow-sm">
+                                            <i class="fas fa-check-double"></i> Selesai &amp; Kirim Nilai
+                                        </button>
+                                    </div>
                                 </div>
                             </form>
                         `}
@@ -2718,7 +2742,7 @@
                             Forum Diskusi Materi PLTS
                         </h1>
                         <p class="text-sm text-stone-600 mt-1">
-                            Ruang kolaborasi tanya jawab antara Guru dan Siswa. Setiap partisipasi siswa otomatis tercatat ke rekap Google Sheets.
+                            Ruang kolaborasi tanya jawab antara Guru dan Siswa. Setiap partisipasi siswa otomatis tercatat ke tab pertemuan terkait di Google Sheets.
                         </p>
                     </div>
 
@@ -3402,17 +3426,35 @@
 
         /**
          * ============================================================================
-         * 11. DASHBOARD REKAP & INTEGRASI GOOGLE SPREADSHEET
+         * 11. DASHBOARD REKAP & INTEGRASI GOOGLE SPREADSHEET (1 SHEET PER PERTEMUAN)
          * ============================================================================
          */
+        function getUniqueMeetingTabs() {
+            const tabSet = new Set();
+            meetings.forEach(m => {
+                tabSet.add(normalizeMeetingTabName(m.title));
+            });
+            studentRecords.forEach(r => {
+                tabSet.add(normalizeMeetingTabName(r.meetingTitle));
+            });
+            return Array.from(tabSet);
+        }
+
         function renderSpreadsheetTab() {
             const isGuru = currentUser.role === 'guru';
+            const meetingTabs = getUniqueMeetingTabs();
 
             const visibleRecords = studentRecords.filter(rec => {
                 const roleMatch = isGuru ? true : rec.studentId === currentUser.idNumber;
+                const recMeetingTab = normalizeMeetingTabName(rec.meetingTitle);
+                const meetingMatch = filterMeeting === 'ALL' ? true : recMeetingTab === filterMeeting;
                 const catMatch = filterCategory === 'ALL' ? true : rec.category === filterCategory;
-                return roleMatch && catMatch;
+                return roleMatch && meetingMatch && catMatch;
             });
+
+            const exportLabel = filterMeeting === 'ALL'
+                ? 'Unduh CSV (Semua Pertemuan)'
+                : `Unduh CSV (${filterMeeting})`;
 
             return `
                 <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
@@ -3424,11 +3466,16 @@
                                     <i class="fas fa-file-excel text-2xl"></i>
                                 </div>
                                 <div>
-                                    <h1 class="text-lg sm:text-xl font-extrabold text-stone-900">
-                                        ${isGuru ? 'Dashboard Guru: Rekap Aktivitas & Google Spreadsheet' : 'Rekap Aktivitas & Hasil Evaluasi Saya'}
-                                    </h1>
+                                    <div class="flex flex-wrap items-center gap-2 mb-1">
+                                        <h1 class="text-lg sm:text-xl font-extrabold text-stone-900">
+                                            ${isGuru ? 'Dashboard Guru: Rekap Aktivitas & Google Spreadsheet' : 'Rekap Aktivitas & Hasil Evaluasi Saya'}
+                                        </h1>
+                                        <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                            <i class="fas fa-layer-group mr-1"></i> Mode 1 Sheet per Pertemuan
+                                        </span>
+                                    </div>
                                     <p class="text-xs sm:text-sm text-stone-600 mt-0.5">
-                                        Seluruh aktivitas belajar PLTS, game edukasi, pengumpulan project, diskusi, dan nilai evaluasi siswa otomatis tersimpan dan terhubung ke Google Sheets.
+                                        Setiap kiriman data otomatis dipisahkan ke dalam tab sheet masing-masing pertemuan (<strong>Pertemuan 1</strong>, <strong>Pertemuan 2</strong>, dst.) agar rekap nilai rapi dan terstruktur.
                                     </p>
                                 </div>
                             </div>
@@ -3437,12 +3484,12 @@
                                 ${isGuru ? `
                                     <button onclick="openAppsScriptGuideModal()"
                                         class="px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-semibold flex items-center gap-1.5 transition">
-                                        <i class="fas fa-code text-amber-600"></i> Kode Google Apps Script
+                                        <i class="fas fa-code text-amber-600"></i> Kode Apps Script (Per Pertemuan)
                                     </button>
                                 ` : ''}
                                 <button onclick="exportRecordsToCSV()"
                                     class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 shadow-xs transition">
-                                    <i class="fas fa-download"></i> Unduh CSV (Google Sheets)
+                                    <i class="fas fa-download"></i> ${exportLabel}
                                 </button>
                             </div>
                         </div>
@@ -3451,7 +3498,7 @@
                             <form onsubmit="saveSpreadsheetWebhook(event)" class="mt-5 grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
                                 <div class="lg:col-span-8">
                                     <label class="block text-xs font-bold text-stone-700 mb-1">
-                                        URL Web App Google Apps Script (Sinkronisasi Cloud Real-time ke Google Sheets)
+                                        URL Web App Google Apps Script (Otomatis Membuat Tab per Pertemuan di Google Sheets)
                                     </label>
                                     <input id="sheet-webhook-input" type="url" value="${sheetConfig.webhookUrl}"
                                         placeholder="https://script.google.com/macros/s/AKfycb.../exec"
@@ -3471,20 +3518,41 @@
 
                     <!-- Tabel Live Rekap Aktivitas & Hasil Evaluasi -->
                     <div class="bg-white rounded-2xl border border-stone-200 shadow-2xs overflow-hidden">
-                        <div class="px-5 py-4 border-b border-stone-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-stone-50/70">
-                            <div class="flex items-center gap-2">
-                                <span class="text-sm font-bold text-stone-800">Log Data Terkini (${visibleRecords.length} Baris)</span>
-                                <span class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">
-                                    Auto-Sync Aktif
-                                </span>
+                        <!-- Bar Filter Tab Pertemuan (Mirip Tab Sheet di Google Sheets) -->
+                        <div class="px-5 pt-4 pb-3 border-b border-stone-200 bg-stone-50/90 space-y-3">
+                            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div class="flex items-center gap-2">
+                                    <span class="text-sm font-bold text-stone-800">Log Data Terkini (${visibleRecords.length} Baris)</span>
+                                    <span class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">
+                                        Auto-Sync Per Pertemuan
+                                    </span>
+                                </div>
+
+                                <!-- Filter Kategori -->
+                                <div class="flex items-center gap-1.5 overflow-x-auto text-xs">
+                                    ${['ALL', 'Pendahuluan', 'Materi', 'Aktivitas', 'Game Edukasi', 'Project', 'Evaluasi', 'Diskusi'].map(cat => `
+                                        <button onclick="setRecordFilter('${cat}')"
+                                            class="px-2.5 py-1 rounded-lg font-semibold whitespace-nowrap transition ${filterCategory === cat ? 'bg-amber-400 text-stone-950' : 'bg-white border border-stone-200 text-stone-600 hover:bg-stone-100'}">
+                                            ${cat === 'ALL' ? 'Semua Kategori' : cat}
+                                        </button>
+                                    `).join('')}
+                                </div>
                             </div>
 
-                            <!-- Filter Kategori -->
-                            <div class="flex items-center gap-1.5 overflow-x-auto text-xs">
-                                ${['ALL', 'Materi', 'Aktivitas', 'Game Edukasi', 'Project', 'Evaluasi', 'Diskusi'].map(cat => `
-                                    <button onclick="setRecordFilter('${cat}')"
-                                        class="px-3 py-1 rounded-lg font-semibold whitespace-nowrap transition ${filterCategory === cat ? 'bg-amber-400 text-stone-950' : 'bg-white border border-stone-200 text-stone-600 hover:bg-stone-100'}">
-                                        ${cat === 'ALL' ? 'Semua' : cat}
+                            <!-- Tab Sheet Pertemuan -->
+                            <div class="flex items-center gap-1.5 overflow-x-auto pt-1 text-xs">
+                                <span class="text-[11px] font-bold text-stone-500 uppercase tracking-wider mr-1 shrink-0">
+                                    <i class="fas fa-table text-emerald-600 mr-1"></i> Tab Sheet:
+                                </span>
+                                <button onclick="setMeetingFilter('ALL')"
+                                    class="px-3 py-1.5 rounded-t-lg rounded-b-md font-bold whitespace-nowrap transition flex items-center gap-1.5 ${filterMeeting === 'ALL' ? 'bg-emerald-600 text-white shadow-2xs' : 'bg-white border border-stone-200 text-stone-600 hover:bg-emerald-50'}">
+                                    Semua Pertemuan
+                                </button>
+                                ${meetingTabs.map(tabName => `
+                                    <button onclick="setMeetingFilter('${tabName.replace(/'/g, "\\'")}')"
+                                        class="px-3 py-1.5 rounded-t-lg rounded-b-md font-bold whitespace-nowrap transition flex items-center gap-1.5 ${filterMeeting === tabName ? 'bg-emerald-600 text-white shadow-2xs' : 'bg-white border border-stone-200 text-stone-700 hover:bg-emerald-50'}">
+                                        <i class="fas fa-file-alt text-[10px] ${filterMeeting === tabName ? 'text-emerald-200' : 'text-emerald-600'}"></i>
+                                        ${tabName}
                                     </button>
                                 `).join('')}
                             </div>
@@ -3496,7 +3564,7 @@
                                     <tr class="bg-stone-100/80 text-stone-600 text-[11px] uppercase tracking-wider border-b border-stone-200">
                                         <th class="py-3 px-4 font-bold">Waktu</th>
                                         <th class="py-3 px-4 font-bold">Nama Siswa</th>
-                                        <th class="py-3 px-4 font-bold">Pertemuan</th>
+                                        <th class="py-3 px-4 font-bold">Target Tab Sheet</th>
                                         <th class="py-3 px-4 font-bold">Kategori</th>
                                         <th class="py-3 px-4 font-bold">Aktivitas / Game / Evaluasi</th>
                                         <th class="py-3 px-4 font-bold">Hasil / Skor</th>
@@ -3510,37 +3578,49 @@
                                                 Belum ada data aktivitas atau evaluasi untuk filter ini.
                                             </td>
                                         </tr>
-                                    ` : visibleRecords.map(r => `
-                                        <tr class="hover:bg-amber-50/30 transition">
-                                            <td class="py-3 px-4 text-xs text-stone-500 whitespace-nowrap">${r.timestamp}</td>
-                                            <td class="py-3 px-4">
-                                                <div class="font-semibold text-stone-800">${r.studentName}</div>
-                                                <div class="text-[11px] text-stone-500">${r.studentId}</div>
-                                            </td>
-                                            <td class="py-3 px-4 text-xs font-medium text-stone-700 whitespace-nowrap">${r.meetingTitle}</td>
-                                            <td class="py-3 px-4">
-                                                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-900 whitespace-nowrap">
-                                                    ${r.category}
-                                                </span>
-                                            </td>
-                                            <td class="py-3 px-4">
-                                                <div class="font-medium text-stone-800">${r.itemTitle}</div>
-                                                <div class="text-xs text-stone-500 line-clamp-1">${r.detail}</div>
-                                            </td>
-                                            <td class="py-3 px-4 font-bold text-emerald-700 whitespace-nowrap">${r.scoreOrStatus}</td>
-                                            <td class="py-3 px-4 whitespace-nowrap">
-                                                <span class="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
-                                                    <i class="fas fa-check-circle"></i> Tersimpan
-                                                </span>
-                                            </td>
-                                        </tr>
-                                    `).join('')}
+                                    ` : visibleRecords.map(r => {
+                                        const cleanTab = normalizeMeetingTabName(r.meetingTitle);
+                                        return `
+                                            <tr class="hover:bg-amber-50/30 transition">
+                                                <td class="py-3 px-4 text-xs text-stone-500 whitespace-nowrap">${r.timestamp}</td>
+                                                <td class="py-3 px-4">
+                                                    <div class="font-semibold text-stone-800">${r.studentName}</div>
+                                                    <div class="text-[11px] text-stone-500">${r.studentId}</div>
+                                                </td>
+                                                <td class="py-3 px-4 whitespace-nowrap">
+                                                    <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                                        <i class="fas fa-table text-[10px] text-emerald-600"></i> ${cleanTab}
+                                                    </span>
+                                                </td>
+                                                <td class="py-3 px-4">
+                                                    <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-900 whitespace-nowrap">
+                                                        ${r.category}
+                                                    </span>
+                                                </td>
+                                                <td class="py-3 px-4">
+                                                    <div class="font-medium text-stone-800">${r.itemTitle}</div>
+                                                    <div class="text-xs text-stone-500 line-clamp-1">${r.detail}</div>
+                                                </td>
+                                                <td class="py-3 px-4 font-bold text-emerald-700 whitespace-nowrap">${r.scoreOrStatus}</td>
+                                                <td class="py-3 px-4 whitespace-nowrap">
+                                                    <span class="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
+                                                        <i class="fas fa-check-circle"></i> Tersimpan
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        `;
+                                    }).join('')}
                                 </tbody>
                             </table>
                         </div>
                     </div>
                 </main>
             `;
+        }
+
+        function setMeetingFilter(meetingTab) {
+            filterMeeting = meetingTab;
+            renderApp();
         }
 
         function setRecordFilter(cat) {
@@ -3557,86 +3637,185 @@
         }
 
         function testSpreadsheetSync() {
+            const targetMeeting = filterMeeting === 'ALL' ? 'Pertemuan 1' : filterMeeting;
             recordAndSyncToGoogleSheets({
-                meetingTitle: 'Tes Koneksi',
+                meetingTitle: targetMeeting,
                 category: 'Evaluasi',
                 itemTitle: 'Uji Sinkronisasi Google Spreadsheet',
                 scoreOrStatus: 'Berhasil (100)',
-                detail: 'Pengujian pengiriman baris data dari LMS PLTS ke Google Sheets.'
+                detail: `Pengujian pengiriman baris data ke tab sheet ${targetMeeting}.`
             });
         }
 
         function exportRecordsToCSV() {
+            const isGuru = currentUser.role === 'guru';
+            const recordsToExport = studentRecords.filter(rec => {
+                const roleMatch = isGuru ? true : rec.studentId === currentUser.idNumber;
+                const recMeetingTab = normalizeMeetingTabName(rec.meetingTitle);
+                const meetingMatch = filterMeeting === 'ALL' ? true : recMeetingTab === filterMeeting;
+                const catMatch = filterCategory === 'ALL' ? true : rec.category === filterCategory;
+                return roleMatch && meetingMatch && catMatch;
+            });
+
+            if (recordsToExport.length === 0) {
+                showToast('Tidak ada data pada filter yang dipilih untuk diekspor.', 'warning');
+                return;
+            }
+
             const headers = ['ID_Rekap', 'Waktu', 'Nama_Siswa', 'NIS_NIM', 'Pertemuan', 'Kategori', 'Judul_Aktivitas', 'Hasil_Skor', 'Detail_Jawaban'];
-            const rows = studentRecords.map(r => [
+            const rows = recordsToExport.map(r => [
                 r.id,
                 r.timestamp,
                 `"${r.studentName}"`,
                 `"${r.studentId}"`,
-                `"${r.meetingTitle}"`,
+                `"${normalizeMeetingTabName(r.meetingTitle)}"`,
                 r.category,
                 `"${r.itemTitle.replace(/"/g, '""')}"`,
                 `"${r.scoreOrStatus}"`,
                 `"${r.detail.replace(/"/g, '""')}"`
             ]);
 
+            const suffix = filterMeeting === 'ALL'
+                ? 'Semua_Pertemuan'
+                : filterMeeting.replace(/\s+/g, '_');
+
             const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
             const encodedUri = encodeURI(csvContent);
             const link = document.createElement('a');
             link.setAttribute('href', encodedUri);
-            link.setAttribute('download', `Rekap_LMS_PLTS_${new Date().toISOString().slice(0, 10)}.csv`);
+            link.setAttribute('download', `Rekap_LMS_PLTS_${suffix}_${new Date().toISOString().slice(0, 10)}.csv`);
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
-            showToast('File CSV siap dibuka langsung di Google Spreadsheet!', 'success');
+            showToast(`File CSV (${filterMeeting === 'ALL' ? 'Semua Pertemuan' : filterMeeting}) berhasil diunduh!`, 'success');
         }
 
         function openAppsScriptGuideModal() {
             const scriptCode = `function doPost(e) {
-  var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
-  var data = JSON.parse(e.postData.contents);
-  
-  if (sheet.getLastRow() === 0) {
-    sheet.appendRow(["ID", "Waktu", "Nama Siswa", "NIS/NIM", "Pertemuan", "Kategori", "Judul Item", "Hasil / Skor", "Detail"]);
+  var lock = LockService.getScriptLock();
+  lock.tryLock(10000);
+
+  try {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var data = JSON.parse(e.postData.contents);
+
+    // Ambil nama pertemuan sebagai nama tab sheet (misal: "Pertemuan 1", "Pertemuan 2")
+    var rawMeeting = data.meetingTitle ? String(data.meetingTitle) : "Umum";
+    var sheetName = rawMeeting.split(":")[0].replace(/[:\\\\/?*\\[\\]]/g, "-").trim() || "Umum";
+
+    // Cari tab sheet berdasarkan nama pertemuan; jika belum ada, buat tab baru otomatis
+    var sheet = ss.getSheetByName(sheetName);
+    if (!sheet) {
+      sheet = ss.insertSheet(sheetName);
+      var headers = [
+        "ID Rekap",
+        "Waktu",
+        "Nama Siswa",
+        "NIS / NIM",
+        "Pertemuan",
+        "Kategori",
+        "Judul Item",
+        "Hasil / Skor",
+        "Detail Jawaban"
+      ];
+      sheet.appendRow(headers);
+
+      // Rapikan tampilan header & bekukan baris pertama
+      sheet.getRange(1, 1, 1, headers.length)
+        .setFontWeight("bold")
+        .setBackground("#b7e1cd")
+        .setHorizontalAlignment("center");
+      sheet.setFrozenRows(1);
+    }
+
+    // Tambahkan baris data siswa ke tab pertemuan yang sesuai
+    sheet.appendRow([
+      data.id,
+      data.timestamp,
+      data.studentName,
+      data.studentId,
+      sheetName,
+      data.category,
+      data.itemTitle,
+      data.scoreOrStatus,
+      data.detail
+    ]);
+
+    return ContentService.createTextOutput(
+      JSON.stringify({ status: "success", sheet: sheetName })
+    ).setMimeType(ContentService.MimeType.JSON);
+
+  } catch (err) {
+    return ContentService.createTextOutput(
+      JSON.stringify({ status: "error", message: err.toString() })
+    ).setMimeType(ContentService.MimeType.JSON);
+
+  } finally {
+    lock.releaseLock();
   }
-  
-  sheet.appendRow([
-    data.id,
-    data.timestamp,
-    data.studentName,
-    data.studentId,
-    data.meetingTitle,
-    data.category,
-    data.itemTitle,
-    data.scoreOrStatus,
-    data.detail
-  ]);
-  
-  return ContentService.createTextOutput(JSON.stringify({ "status": "success" }))
-    .setMimeType(ContentService.MimeType.JSON);
+}
+
+/**
+ * FUNGSI TAMBAHAN (JALANKAN SEKALI SAJA DI APPS SCRIPT):
+ * Memisahkan data lama yang terlanjur masuk di "Sheet1" ke tab masing-masing pertemuan.
+ */
+function rapikanDataLamaKePerPertemuan() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sourceSheet = ss.getSheetByName("Sheet1");
+  if (!sourceSheet) return;
+
+  var rows = sourceSheet.getDataRange().getValues();
+  if (rows.length <= 1) return;
+
+  var headers = rows[0];
+
+  for (var i = 1; i < rows.length; i++) {
+    var row = rows[i];
+    var rawMeeting = row[4] ? String(row[4]) : "Umum";
+    var sheetName = rawMeeting.split(":")[0].replace(/[:\\\\/?*\\[\\]]/g, "-").trim() || "Umum";
+
+    var targetSheet = ss.getSheetByName(sheetName);
+    if (!targetSheet) {
+      targetSheet = ss.insertSheet(sheetName);
+      targetSheet.appendRow(headers);
+      targetSheet.getRange(1, 1, 1, headers.length)
+        .setFontWeight("bold")
+        .setBackground("#b7e1cd")
+        .setHorizontalAlignment("center");
+      targetSheet.setFrozenRows(1);
+    }
+
+    targetSheet.appendRow(row);
+  }
 }`;
 
             document.getElementById('modal-root').innerHTML = `
                 <div class="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-                    <div class="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
+                    <div class="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
                         <div class="bg-emerald-700 text-white px-6 py-4 flex items-center justify-between">
-                            <h3 class="text-base font-bold">Panduan Menghubungkan Google Spreadsheet Real-Time</h3>
+                            <div>
+                                <div class="text-[11px] uppercase tracking-wider text-emerald-200 font-semibold">Integrasi Otomatis 1 Sheet = 1 Pertemuan</div>
+                                <h3 class="text-base font-bold">Kode Google Apps Script (Pemisahan Tab Per Pertemuan)</h3>
+                            </div>
                             <button onclick="closeModal()" class="text-white/80 hover:text-white"><i class="fas fa-times"></i></button>
                         </div>
 
                         <div class="p-6 overflow-y-auto space-y-4 text-xs sm:text-sm text-slate-700">
-                            <ol class="list-decimal list-inside space-y-1.5 font-medium">
-                                <li>Buka <strong>Google Sheets</strong> baru, lalu klik menu <strong>Ekstensi (Extensions) &rarr; Apps Script</strong>.</li>
-                                <li>Salin kode di bawah ini, tempel ke editor Apps Script, lalu klik <strong>Terapkan (Deploy) &rarr; Deployment Baru</strong>.</li>
-                                <li>Pilih jenis <strong>Aplikasi Web (Web App)</strong>, atur akses menjadi <strong>Siapa saja (Anyone)</strong>, lalu salin URL Web App ke kolom di Dashboard Guru.</li>
-                            </ol>
+                            <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-1">
+                                <div class="font-bold"><i class="fas fa-lightbulb text-amber-600 mr-1"></i> Cara Pembaruan di Google Spreadsheet:</div>
+                                <ol class="list-decimal list-inside space-y-1">
+                                    <li>Buka Google Sheets Anda &rarr; <strong>Extensions (Ekstensi) &rarr; Apps Script</strong>, lalu ganti kode lama dengan kode di bawah ini.</li>
+                                    <li>Klik <strong>Deploy &rarr; Manage deployments &rarr; Edit (ikon pensil) &rarr; Version: New version &rarr; Deploy</strong> (agar URL lama tidak berubah).</li>
+                                    <li>Untuk memisahkan data lama di <code>Sheet1</code> ke masing-masing tab pertemuan, pilih fungsi <strong><code>rapikanDataLamaKePerPertemuan</code></strong> di toolbar atas Apps Script lalu klik <strong>Run</strong>.</li>
+                                </ol>
+                            </div>
 
                             <div class="relative">
                                 <button type="button" onclick="copyScriptCode()"
-                                    class="absolute top-2.5 right-2.5 px-3 py-1 rounded-lg bg-slate-800 text-white text-xs font-semibold hover:bg-slate-700">
+                                    class="absolute top-2.5 right-2.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-500 shadow-xs">
                                     <i class="fas fa-copy mr-1"></i> Salin Kode
                                 </button>
-                                <pre id="apps-script-snippet" class="bg-slate-900 text-emerald-300 p-4 rounded-xl text-xs overflow-x-auto leading-relaxed">${scriptCode}</pre>
+                                <pre id="apps-script-snippet" class="bg-slate-900 text-emerald-300 p-4 rounded-xl text-xs overflow-x-auto leading-relaxed max-h-80">${scriptCode}</pre>
                             </div>
                         </div>
 
