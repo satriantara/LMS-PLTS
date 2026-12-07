@@ -12,6 +12,8 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <!-- H5P Resizer untuk Interactive Video -->
     <script src="https://undiksha.h5p.com/js/h5p-resizer.js" charset="UTF-8"></script>
+    <!-- Mammoth.js untuk menampilkan isi file Word (.docx) langsung di web -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.8.0/mammoth.browser.min.js"></script>
     <style>
         body {
             font-family: 'Inter', sans-serif;
@@ -22,6 +24,23 @@
         .accordion-content {
             transition: all 0.25s ease-in-out;
         }
+        /* Styling rapi untuk dokumen Word (.docx) yang dirender langsung */
+        .docx-viewer h1, .docx-viewer h2, .docx-viewer h3 {
+            font-weight: 800;
+            color: #1c1917;
+            margin-top: 1rem;
+            margin-bottom: 0.5rem;
+        }
+        .docx-viewer h1 { font-size: 1.35rem; }
+        .docx-viewer h2 { font-size: 1.15rem; border-bottom: 2px solid #fbbf24; padding-bottom: 0.25rem; }
+        .docx-viewer h3 { font-size: 1rem; }
+        .docx-viewer p { margin-bottom: 0.65rem; line-height: 1.65; }
+        .docx-viewer ul, .docx-viewer ol { margin-left: 1.25rem; margin-bottom: 0.75rem; }
+        .docx-viewer ul { list-style-type: disc; }
+        .docx-viewer ol { list-style-type: decimal; }
+        .docx-viewer table { width: 100%; border-collapse: collapse; margin: 0.75rem 0; font-size: 0.85rem; }
+        .docx-viewer th, .docx-viewer td { border: 1px solid #d6d3d1; padding: 0.5rem 0.75rem; text-align: left; }
+        .docx-viewer th { background-color: #f5f5f4; font-weight: 700; }
         /* Custom scrollbar minimalis nuansa hangat */
         ::-webkit-scrollbar {
             width: 6px;
@@ -1094,6 +1113,7 @@
         let activeTab = 'course'; // 'course' | 'forum' | 'spreadsheet'
         let filterMeeting = 'ALL'; // 'ALL' | 'Pertemuan 1' | 'Pertemuan 2' | ...
         let filterCategory = 'ALL';
+        let activeObjectUrls = []; // Menyimpan Blob URL agar bisa dibersihkan saat modal ditutup
 
         /**
          * ============================================================================
@@ -1151,7 +1171,7 @@
                 localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
             } catch (err) {
                 console.error('Gagal menyimpan state ke localStorage:', err);
-                showToast('Penyimpanan browser penuh. Gunakan tautan (link) jika file terlalu besar.', 'warning');
+                showToast('Penyimpanan browser penuh. Gunakan tautan (link) Google Drive/Canva jika file terlalu besar.', 'warning');
             }
         }
 
@@ -1199,7 +1219,7 @@
 
         /**
          * ============================================================================
-         * 4. HELPER FUNCTIONS: TOAST, CLIPBOARD, FILE READER, GOOGLE SHEETS SYNC
+         * 4. HELPER FUNCTIONS: TOAST, FILE VIEWER PARSER, EMBED LINK CONVERTER
          * ============================================================================
          */
         function showToast(message, type = 'info') {
@@ -1253,8 +1273,8 @@
 
         function readFileAsDataUrl(file) {
             return new Promise((resolve, reject) => {
-                if (file.size > 2.5 * 1024 * 1024) {
-                    reject(new Error('Ukuran file melebihi 2,5 MB untuk penyimpanan lokal browser. Silakan gunakan fitur Tautan (Link) Google Drive/Canva.'));
+                if (file.size > 3.5 * 1024 * 1024) {
+                    reject(new Error('Ukuran file melebihi 3,5 MB untuk penyimpanan browser. Untuk file besar, unggah ke Google Drive lalu tempel link-nya di kolom Tautan.'));
                     return;
                 }
                 const reader = new FileReader();
@@ -1262,6 +1282,119 @@
                 reader.onerror = () => reject(new Error('Gagal membaca file yang dipilih.'));
                 reader.readAsDataURL(file);
             });
+        }
+
+        /**
+         * Konversi Data URL (Base64) menjadi Uint8Array agar dapat dirender sebagai Blob URL atau DOCX HTML
+         */
+        function dataUrlToUint8Array(dataUrl) {
+            const parts = dataUrl.split(',');
+            if (parts.length < 2) return new Uint8Array(0);
+            const byteString = atob(parts[1]);
+            const bytes = new Uint8Array(byteString.length);
+            for (let i = 0; i < byteString.length; i++) {
+                bytes[i] = byteString.charCodeAt(i);
+            }
+            return bytes;
+        }
+
+        function createBlobUrlFromDataUrl(dataUrl, overrideMime = '') {
+            const mimeMatch = dataUrl.match(/^data:([^;]+);base64,/);
+            const mime = overrideMime || (mimeMatch ? mimeMatch[1] : 'application/octet-stream');
+            const bytes = dataUrlToUint8Array(dataUrl);
+            const blob = new Blob([bytes], { type: mime });
+            const url = URL.createObjectURL(blob);
+            activeObjectUrls.push(url);
+            return url;
+        }
+
+        function decodeDataUrlUtf8(dataUrl) {
+            const bytes = dataUrlToUint8Array(dataUrl);
+            return new TextDecoder('utf-8').decode(bytes);
+        }
+
+        function escapeHtml(str) {
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        /**
+         * Mengubah tautan eksternal (Google Drive, Google Docs/Slides/Sheets, Canva, YouTube, dll.)
+         * menjadi URL pratinjau/embed agar langsung tampil di dalam halaman web.
+         */
+        function getEmbeddableResourceInfo(url) {
+            if (!url) return null;
+            const trimmed = url.trim();
+
+            // 1. Google Drive File (PDF, Video, Gambar, Dokumen di Drive)
+            const driveFileMatch = trimmed.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?.*id=)([a-zA-Z0-9_-]+)/i);
+            if (driveFileMatch) {
+                return {
+                    type: 'iframe',
+                    embedUrl: `https://drive.google.com/file/d/${driveFileMatch[1]}/preview`,
+                    label: 'Pratinjau Langsung Google Drive'
+                };
+            }
+
+            // 2. Google Docs / Slides / Sheets
+            const googleDocsMatch = trimmed.match(/docs\.google\.com\/(document|presentation|spreadsheets)\/d\/([a-zA-Z0-9_-]+)/i);
+            if (googleDocsMatch) {
+                const docKind = googleDocsMatch[1].toLowerCase();
+                const docLabel = docKind === 'presentation' ? 'Google Slides' : (docKind === 'spreadsheets' ? 'Google Sheets' : 'Google Docs');
+                return {
+                    type: 'iframe',
+                    embedUrl: `https://docs.google.com/${docKind}/d/${googleDocsMatch[2]}/preview`,
+                    label: `Pratinjau Langsung ${docLabel}`
+                };
+            }
+
+            // 3. YouTube Video
+            const ytMatch = trimmed.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i);
+            if (ytMatch) {
+                return {
+                    type: 'iframe',
+                    embedUrl: `https://www.youtube.com/embed/${ytMatch[1]}`,
+                    label: 'Pemutar Video YouTube'
+                };
+            }
+
+            // 4. Canva Design / E-Book / Presentasi
+            const canvaMatch = trimmed.match(/canva\.com\/design\/([a-zA-Z0-9_-]+)/i);
+            if (canvaMatch) {
+                return {
+                    type: 'iframe',
+                    embedUrl: `https://www.canva.com/design/${canvaMatch[1]}/view?embed`,
+                    label: 'Pratinjau Langsung Canva'
+                };
+            }
+
+            // 5. Link Gambar Langsung
+            if (/\.(png|jpe?g|gif|webp|svg)(\?.*)?$/i.test(trimmed)) {
+                return {
+                    type: 'image',
+                    embedUrl: trimmed,
+                    label: 'Pratinjau Gambar'
+                };
+            }
+
+            // 6. Link Video Langsung
+            if (/\.(mp4|webm|ogg)(\?.*)?$/i.test(trimmed)) {
+                return {
+                    type: 'video',
+                    embedUrl: trimmed,
+                    label: 'Pemutar Video'
+                };
+            }
+
+            // 7. Tautan Web Interaktif Umum (H5P, FlipHTML5, Heyzine, Genially, PhET, dll.)
+            return {
+                type: 'iframe',
+                embedUrl: trimmed,
+                label: 'Pratinjau Tautan Materi'
+            };
         }
 
         function formatNow() {
@@ -1281,7 +1414,6 @@
                 completedItems[`${currentUser.username}_${itemId}`] = true;
             }
 
-            // Pastikan nama pertemuan bersih (misal: "Pertemuan 1", "Pertemuan 2") agar menjadi 1 sheet per pertemuan
             const cleanMeetingTitle = normalizeMeetingTabName(meetingTitle);
 
             const newRecord = {
@@ -1327,6 +1459,15 @@
         }
 
         function closeModal() {
+            // Bersihkan Blob URL yang dibuat untuk pratinjau PDF/media
+            while (activeObjectUrls.length > 0) {
+                const url = activeObjectUrls.pop();
+                try {
+                    URL.revokeObjectURL(url);
+                } catch (e) {
+                    // abaikan jika sudah dilepas
+                }
+            }
             document.getElementById('modal-root').innerHTML = '';
         }
 
@@ -2102,7 +2243,7 @@
                                 ` : ''}
                                 ${item.externalUrl ? `
                                     <span class="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded-sm bg-sky-100 text-sky-800">
-                                        <i class="fas fa-link text-[9px]"></i> Link
+                                        <i class="fas fa-eye text-[9px]"></i> Pratinjau Link
                                     </span>
                                 ` : ''}
                                 ${item.fileName ? `
@@ -2149,7 +2290,7 @@
 
         /**
          * ============================================================================
-         * 8. MODAL INTERAKSI SISWA & GURU (MATERI, AKTIVITAS, GAME, PROJECT, KUIS)
+         * 8. MODAL INTERAKSI SISWA & GURU (MATERI INLINE VIEWER, AKTIVITAS, GAME, KUIS)
          * ============================================================================
          */
         function openItemInteraction(meetingId, sectionKey, itemId) {
@@ -2200,21 +2341,149 @@
             win.document.close();
         }
 
-        // A. Modal Pendahuluan & Materi Pembelajaran
+        /**
+         * Membangun tampilan pratinjau langsung (inline) untuk file yang diunggah guru
+         * (PDF, Word .docx, Gambar, Video/Audio, Teks/CSV) agar tidak perlu diunduh dulu.
+         */
+        function buildUploadedFileInlinePreview(item) {
+            const fileName = item.fileName || '';
+            const lowerName = fileName.toLowerCase();
+            const dataUrl = item.fileDataUrl || '';
+            const viewerContainerId = `uploaded-file-viewer-${item.id}`;
+
+            let inlineBodyHtml = '';
+            let viewerBadge = 'Pratinjau Dokumen Langsung';
+
+            if (lowerName.endsWith('.pdf') || dataUrl.startsWith('data:application/pdf')) {
+                const pdfBlobUrl = createBlobUrlFromDataUrl(dataUrl, 'application/pdf');
+                viewerBadge = 'Pratinjau PDF Langsung di Web';
+                inlineBodyHtml = `
+                    <iframe src="${pdfBlobUrl}#toolbar=1&navpanes=0"
+                        class="w-full h-[500px] sm:h-[600px] border-0 bg-stone-100"
+                        title="${escapeHtml(fileName)}"></iframe>
+                `;
+            } else if (/\.(png|jpe?g|gif|webp|svg)$/i.test(lowerName) || dataUrl.startsWith('data:image/')) {
+                viewerBadge = 'Pratinjau Gambar Langsung';
+                inlineBodyHtml = `
+                    <div class="p-4 bg-stone-100/80 flex justify-center">
+                        <img src="${dataUrl}" alt="${escapeHtml(fileName)}"
+                            class="max-w-full max-h-[560px] rounded-lg shadow-xs object-contain bg-white">
+                    </div>
+                `;
+            } else if (/\.(mp4|webm|ogg)$/i.test(lowerName) || dataUrl.startsWith('data:video/')) {
+                viewerBadge = 'Pemutar Video Langsung';
+                inlineBodyHtml = `
+                    <div class="bg-black flex justify-center">
+                        <video src="${dataUrl}" controls class="w-full max-h-[520px]"></video>
+                    </div>
+                `;
+            } else if (/\.(mp3|wav|m4a)$/i.test(lowerName) || dataUrl.startsWith('data:audio/')) {
+                viewerBadge = 'Pemutar Audio Langsung';
+                inlineBodyHtml = `
+                    <div class="p-5 bg-stone-50">
+                        <audio src="${dataUrl}" controls class="w-full"></audio>
+                    </div>
+                `;
+            } else if (lowerName.endsWith('.docx')) {
+                viewerBadge = 'Pratinjau Dokumen Word (.docx)';
+                inlineBodyHtml = `
+                    <div id="${viewerContainerId}" class="docx-viewer p-6 sm:p-8 bg-white text-stone-800 text-sm max-h-[560px] overflow-y-auto">
+                        <div class="flex items-center gap-2 text-stone-500 text-xs">
+                            <i class="fas fa-spinner fa-spin text-amber-500"></i> Memuat isi dokumen Word...
+                        </div>
+                    </div>
+                `;
+                // Render isi file .docx menjadi HTML setelah modal terpasang di DOM
+                setTimeout(async () => {
+                    const targetEl = document.getElementById(viewerContainerId);
+                    if (!targetEl) return;
+                    try {
+                        if (typeof mammoth === 'undefined') {
+                            targetEl.innerHTML = '<p class="text-xs text-stone-500">Library pembaca .docx belum termuat. Silakan klik tombol Unduh File di atas.</p>';
+                            return;
+                        }
+                        const bytes = dataUrlToUint8Array(dataUrl);
+                        const result = await mammoth.convertToHtml({ arrayBuffer: bytes.buffer });
+                        targetEl.innerHTML = result.value || '<p class="text-stone-400 italic">Dokumen kosong.</p>';
+                    } catch (err) {
+                        console.error('DOCX parse error:', err);
+                        targetEl.innerHTML = '<p class="text-xs text-rose-600">Tidak dapat merender pratinjau .docx ini. Silakan klik tombol Unduh File di atas.</p>';
+                    }
+                }, 40);
+            } else if (/\.(txt|csv|md|json|log)$/i.test(lowerName) || dataUrl.startsWith('data:text/')) {
+                viewerBadge = 'Pratinjau Teks Langsung';
+                let decodedText = '';
+                try {
+                    decodedText = decodeDataUrlUtf8(dataUrl);
+                } catch (e) {
+                    decodedText = 'Tidak dapat menampilkan isi teks file.';
+                }
+                inlineBodyHtml = `
+                    <pre class="p-5 bg-white text-stone-800 text-xs sm:text-sm whitespace-pre-wrap leading-relaxed max-h-[520px] overflow-y-auto font-sans">${escapeHtml(decodedText)}</pre>
+                `;
+            } else {
+                viewerBadge = 'Lampiran File';
+                inlineBodyHtml = `
+                    <div class="p-6 text-center bg-stone-50 space-y-2">
+                        <div class="text-xs sm:text-sm text-stone-700 font-medium">
+                            Format file <strong>${escapeHtml(fileName)}</strong> tidak didukung untuk pratinjau langsung oleh browser.
+                        </div>
+                        <div class="text-xs text-stone-500">
+                            Tips: Simpan dokumen Anda dalam format <strong>PDF</strong> atau <strong>Word (.docx)</strong> agar isinya langsung tampil di halaman web ini.
+                        </div>
+                    </div>
+                `;
+            }
+
+            return `
+                <div class="rounded-xl overflow-hidden border border-stone-200 bg-white shadow-2xs">
+                    <div class="px-4 py-2.5 bg-emerald-50/90 border-b border-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span class="px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold uppercase tracking-wider shrink-0">
+                                <i class="fas fa-eye mr-1"></i> ${viewerBadge}
+                            </span>
+                            <span class="text-xs font-bold text-stone-800 truncate">${escapeHtml(fileName)}</span>
+                            <span class="text-[11px] text-stone-500 shrink-0">(${item.fileSize || 'File'})</span>
+                        </div>
+                        <a href="${dataUrl}" download="${escapeHtml(fileName)}"
+                            class="px-3 py-1.5 rounded-lg bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-800 text-[11px] font-bold inline-flex items-center gap-1.5 transition shrink-0">
+                            <i class="fas fa-download"></i> Unduh Salinan
+                        </a>
+                    </div>
+                    ${inlineBodyHtml}
+                </div>
+            `;
+        }
+
+        // A. Modal Pendahuluan & Materi Pembelajaran (Menampilkan Isi File & Tautan Secara Langsung)
         function renderMaterialViewerModal(meeting, sectionKey, item) {
             const label = sectionKey === 'pendahuluan' ? 'Pendahuluan' : 'Materi Pembelajaran';
             const cleanTab = normalizeMeetingTabName(meeting.title);
             const hasLink = Boolean(item.externalUrl && item.externalUrl.trim());
-            const hasDrivePreview = Boolean(item.drivePreviewUrl && item.drivePreviewUrl.trim());
+            const hasExplicitDrivePreview = Boolean(item.drivePreviewUrl && item.drivePreviewUrl.trim());
             const hasEmbed = Boolean(item.embedHtml && item.embedHtml.trim());
             const hasFile = Boolean(item.fileName && item.fileDataUrl);
             const hasRichHtml = Boolean(item.richHtml && item.richHtml.trim());
             const hasText = Boolean(item.content && item.content.trim());
 
+            // Tentukan pratinjau langsung untuk tautan eksternal (Google Drive, Canva, YouTube, PDF web, dll.)
+            let linkEmbedInfo = null;
+            if (hasExplicitDrivePreview) {
+                linkEmbedInfo = {
+                    type: 'iframe',
+                    embedUrl: item.drivePreviewUrl,
+                    label: 'Pratinjau Langsung Google Drive'
+                };
+            } else if (hasLink) {
+                linkEmbedInfo = getEmbeddableResourceInfo(item.externalUrl);
+            }
+
+            const isWideModal = hasRichHtml || hasEmbed || hasFile || Boolean(linkEmbedInfo);
+
             document.getElementById('modal-root').innerHTML = `
-                <div class="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
-                    <div class="bg-white rounded-2xl ${hasRichHtml || hasEmbed || hasDrivePreview ? 'max-w-4xl' : 'max-w-2xl'} w-full max-h-[92vh] flex flex-col shadow-2xl border border-stone-200 overflow-hidden">
-                        <div class="bg-stone-900 text-white px-6 py-4 flex items-center justify-between border-b-2 border-amber-400">
+                <div class="fixed inset-0 bg-stone-900/55 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-4">
+                    <div class="bg-white rounded-2xl ${isWideModal ? 'max-w-5xl' : 'max-w-2xl'} w-full max-h-[94vh] flex flex-col shadow-2xl border border-stone-200 overflow-hidden">
+                        <div class="bg-stone-900 text-white px-5 sm:px-6 py-4 flex items-center justify-between border-b-2 border-amber-400">
                             <div class="min-w-0 pr-3">
                                 <div class="text-[11px] uppercase tracking-wider text-amber-300 font-semibold">${meeting.title} · ${label}</div>
                                 <h3 class="text-base sm:text-lg font-bold mt-0.5 truncate">${item.title}</h3>
@@ -2230,55 +2499,45 @@
                             </div>
                         </div>
 
-                        <div class="p-6 overflow-y-auto space-y-4 flex-1">
+                        <div class="p-4 sm:p-6 overflow-y-auto space-y-4 flex-1">
                             ${hasEmbed ? `
                                 <div class="rounded-xl overflow-hidden border border-stone-200 bg-stone-50">
                                     ${item.embedHtml}
                                 </div>
                             ` : ''}
 
-                            ${hasDrivePreview ? `
-                                <div class="rounded-xl overflow-hidden border border-stone-200 bg-stone-50">
-                                    <div class="px-3.5 py-2 bg-stone-100 border-b border-stone-200 text-[11px] font-semibold text-stone-600 flex items-center justify-between">
-                                        <span><i class="fab fa-google-drive mr-1 text-amber-600"></i> Pratinjau Media Google Drive</span>
-                                        <span>Dapat diputar langsung di sini</span>
-                                    </div>
-                                    <iframe src="${item.drivePreviewUrl}" class="w-full h-[360px] sm:h-[440px] border-0" allow="autoplay; fullscreen"></iframe>
-                                </div>
-                            ` : ''}
+                            ${hasFile ? buildUploadedFileInlinePreview(item) : ''}
 
-                            ${hasLink ? `
-                                <div class="p-4 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                    <div class="min-w-0">
-                                        <div class="text-[11px] font-bold uppercase tracking-wider text-amber-800 mb-0.5">
-                                            <i class="fas fa-external-link-alt mr-1"></i> Tautan Materi Eksternal
+                            ${linkEmbedInfo ? `
+                                <div class="rounded-xl overflow-hidden border border-stone-200 bg-white shadow-2xs">
+                                    <div class="px-4 py-2.5 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
+                                        <div class="flex items-center gap-2 min-w-0">
+                                            <span class="px-2 py-0.5 rounded-md bg-amber-400 text-stone-950 text-[10px] font-extrabold uppercase tracking-wider shrink-0">
+                                                <i class="fas fa-display mr-1"></i> ${linkEmbedInfo.label}
+                                            </span>
+                                            ${hasLink ? `<span class="text-xs text-stone-500 truncate max-w-xs sm:max-w-md">${escapeHtml(item.externalUrl)}</span>` : ''}
                                         </div>
-                                        <div class="text-xs text-stone-600 truncate">${item.externalUrl}</div>
+                                        ${hasLink ? `
+                                            <a href="${escapeHtml(item.externalUrl)}" target="_blank" rel="noopener noreferrer"
+                                                class="px-3 py-1.5 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-stone-800 text-[11px] font-bold inline-flex items-center gap-1.5 transition shrink-0">
+                                                <i class="fas fa-up-right-from-square text-amber-600"></i> Buka Tab Baru
+                                            </a>
+                                        ` : ''}
                                     </div>
-                                    <a href="${item.externalUrl}" target="_blank" rel="noopener noreferrer"
-                                        class="shrink-0 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-500 text-stone-950 text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs transition">
-                                        <i class="fas fa-up-right-from-square"></i> Buka Tautan
-                                    </a>
-                                </div>
-                            ` : ''}
-
-                            ${hasFile ? `
-                                <div class="p-4 rounded-xl bg-emerald-50/80 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                    <div class="flex items-center gap-3 min-w-0">
-                                        <div class="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                                            <i class="fas fa-file-arrow-down text-base"></i>
+                                    ${linkEmbedInfo.type === 'image' ? `
+                                        <div class="p-4 bg-stone-100 flex justify-center">
+                                            <img src="${escapeHtml(linkEmbedInfo.embedUrl)}" alt="${escapeHtml(item.title)}" class="max-w-full max-h-[560px] rounded-lg object-contain">
                                         </div>
-                                        <div class="min-w-0">
-                                            <div class="text-xs font-bold text-stone-900 truncate">${item.fileName}</div>
-                                            <div class="text-[11px] text-stone-500">${item.fileSize || 'Dokumen Lampiran'}</div>
+                                    ` : (linkEmbedInfo.type === 'video' ? `
+                                        <div class="bg-black flex justify-center">
+                                            <video src="${escapeHtml(linkEmbedInfo.embedUrl)}" controls class="w-full max-h-[520px]"></video>
                                         </div>
-                                    </div>
-                                    <div class="flex items-center gap-2 shrink-0">
-                                        <a href="${item.fileDataUrl}" download="${item.fileName}"
-                                            class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition">
-                                            <i class="fas fa-download"></i> Unduh File
-                                        </a>
-                                    </div>
+                                    ` : `
+                                        <iframe src="${escapeHtml(linkEmbedInfo.embedUrl)}"
+                                            class="w-full h-[500px] sm:h-[600px] border-0 bg-stone-50"
+                                            allow="autoplay *; fullscreen *; encrypted-media *"
+                                            allowfullscreen></iframe>
+                                    `)}
                                 </div>
                             ` : ''}
 
@@ -2290,14 +2549,14 @@
                                 <div class="p-4 rounded-xl bg-stone-50 border border-stone-200 text-sm text-stone-700 whitespace-pre-line leading-relaxed">
                                     ${item.content}
                                 </div>
-                            ` : (!hasLink && !hasFile && !hasEmbed && !hasDrivePreview ? `
+                            ` : (!hasLink && !hasFile && !hasEmbed && !linkEmbedInfo ? `
                                 <div class="p-4 rounded-xl bg-stone-50 border border-stone-200 text-sm text-stone-500 italic">
                                     Konten materi pembelajaran siap dipelajari.
                                 </div>
                             ` : ''))}
                         </div>
 
-                        <div class="px-6 py-4 bg-stone-50 border-t border-stone-200 flex flex-wrap items-center justify-between gap-3">
+                        <div class="px-5 sm:px-6 py-3.5 bg-stone-50 border-t border-stone-200 flex flex-wrap items-center justify-between gap-3">
                             <span class="text-xs text-stone-500">
                                 <i class="fas fa-table text-emerald-600 mr-1"></i> Tersimpan otomatis ke Sheet: <strong>${cleanTab}</strong>
                             </span>
@@ -3005,7 +3264,7 @@
             return `${(kb / 1024).toFixed(1)} MB`;
         }
 
-        // Modal Tambah Konten ke Bagian (Mendukung Teks, Link Eksternal, Unggah File, dan Game Edukasi)
+        // Modal Tambah Konten ke Bagian (Mendukung Teks, Link Eksternal Inline, Unggah File Inline, dan Game Edukasi)
         function openAddContentModal(meetingId, defaultSection = 'materi') {
             const isResourceSection = defaultSection === 'materi' || defaultSection === 'pendahuluan';
             const isGameSection = defaultSection === 'game';
@@ -3034,7 +3293,7 @@
 
                             <div>
                                 <label class="block text-xs font-bold text-stone-700 mb-1">Judul Item *</label>
-                                <input id="content-item-title" type="text" required placeholder="Contoh: Game Wordwall Komponen PLTS / Slide Canva / Modul PDF..."
+                                <input id="content-item-title" type="text" required placeholder="Contoh: E-Book Definisi PLTS / Modul PDF / Game Wordwall..."
                                     class="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 text-sm">
                             </div>
 
@@ -3063,18 +3322,24 @@
                             <!-- Input Link & File Khusus Materi / Pendahuluan -->
                             <div id="resource-link-file-fields" class="${isResourceSection ? '' : 'hidden'} p-4 rounded-xl bg-amber-50/70 border border-amber-200 space-y-3">
                                 <div class="text-xs font-bold text-amber-900 uppercase flex items-center gap-1.5">
-                                    <i class="fas fa-paperclip text-amber-600"></i> Sumber Materi (Link Eksternal / Unggah File)
+                                    <i class="fas fa-eye text-amber-600"></i> Sumber Materi (Langsung Tampil di Web)
                                 </div>
                                 <div>
-                                    <label class="block text-xs font-semibold text-stone-700 mb-1">Tautan / Link (Canva, YouTube, Google Drive, PVWatts, dll.)</label>
-                                    <input id="content-item-url" type="url" placeholder="https://www.canva.com/... atau https://youtu.be/..."
+                                    <label class="block text-xs font-semibold text-stone-700 mb-1">Tautan / Link (Google Drive, Canva, YouTube, Docs/Slides)</label>
+                                    <input id="content-item-url" type="url" placeholder="https://drive.google.com/file/d/... atau https://www.canva.com/..."
                                         class="w-full px-3.5 py-2 rounded-xl border border-stone-300 text-xs sm:text-sm bg-white">
+                                    <p class="text-[11px] text-stone-500 mt-1">
+                                        Pastikan akses berbagi di Google Drive/Canva disetel ke <strong>"Siapa saja yang memiliki link dapat melihat"</strong> agar tampil langsung.
+                                    </p>
                                 </div>
                                 <div>
-                                    <label class="block text-xs font-semibold text-stone-700 mb-1">Unggah File Materi (Maks. 2,5 MB agar tersimpan permanen)</label>
+                                    <label class="block text-xs font-semibold text-stone-700 mb-1">Unggah File (PDF, Word .docx, Gambar, Video/Audio, Teks — Maks. 3,5 MB)</label>
                                     <input id="content-item-file" type="file"
-                                        accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.zip,.png,.jpg,.jpeg"
+                                        accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mp3,.wav,.txt,.csv"
                                         class="w-full text-xs text-stone-600 file:mr-3 file:py-2 file:px-3.5 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-amber-400 file:text-stone-950 hover:file:bg-amber-500 bg-white border border-stone-300 rounded-xl p-1.5">
+                                    <p class="text-[11px] text-emerald-700 font-medium mt-1">
+                                        <i class="fas fa-check-circle mr-0.5"></i> File PDF, .docx, Gambar, dan Video akan langsung terbuka di layar web.
+                                    </p>
                                 </div>
                             </div>
 
@@ -3263,7 +3528,7 @@
             meeting.expanded = true;
             saveState();
             closeModal();
-            showToast('Konten baru berhasil ditambahkan & tersimpan permanen!', 'success');
+            showToast('Konten baru berhasil ditambahkan & siap tampil langsung di web!', 'success');
             renderApp();
         }
 
@@ -3309,18 +3574,18 @@
                             ` : ''}
                             ${isResourceSection ? `
                                 <div class="p-4 rounded-xl bg-amber-50/70 border border-amber-200 space-y-3">
-                                    <div class="text-xs font-bold text-amber-900 uppercase">Ganti Link atau File Materi</div>
+                                    <div class="text-xs font-bold text-amber-900 uppercase">Ganti Link atau File Materi (Langsung Tampil di Web)</div>
                                     <div>
-                                        <label class="block text-xs font-semibold text-stone-700 mb-1">Tautan / Link Eksternal (Canva, YouTube, Drive, dll.)</label>
+                                        <label class="block text-xs font-semibold text-stone-700 mb-1">Tautan / Link Eksternal (Google Drive, Canva, YouTube, dll.)</label>
                                         <input id="edit-item-url" type="url" value="${item.externalUrl || ''}" placeholder="https://..."
                                             class="w-full px-3.5 py-2 rounded-xl border border-stone-300 text-xs sm:text-sm bg-white">
                                     </div>
                                     <div>
                                         <label class="block text-xs font-semibold text-stone-700 mb-1">
-                                            Ganti / Unggah File Baru (Maks. 2,5 MB) ${item.fileName ? `(Saat ini: <strong>${item.fileName}</strong>)` : ''}
+                                            Ganti / Unggah File (PDF, .docx, Gambar, Video — Maks. 3,5 MB) ${item.fileName ? `(Saat ini: <strong>${item.fileName}</strong>)` : ''}
                                         </label>
                                         <input id="edit-item-file" type="file"
-                                            accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.zip,.png,.jpg,.jpeg"
+                                            accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mp3,.wav,.txt,.csv"
                                             class="w-full text-xs text-stone-600 file:mr-3 file:py-2 file:px-3.5 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-amber-400 file:text-stone-950 hover:file:bg-amber-500 bg-white border border-stone-300 rounded-xl p-1.5">
                                         ${item.fileName ? `
                                             <label class="inline-flex items-center gap-2 mt-2 text-xs text-rose-600 cursor-pointer">
@@ -3834,40 +4099,33 @@ function rapikanDataLamaKePerPertemuan() {
 
         /**
          * ============================================================================
-         * 12. RENDER UTAMA APLIKASI
+         * 12. RENDER UTAMA & INISIALISASI APLIKASI
          * ============================================================================
          */
         function renderApp() {
-            const root = document.getElementById('app');
-
+            const appEl = document.getElementById('app');
             if (!currentUser) {
-                root.innerHTML = renderLoginScreen();
+                appEl.innerHTML = renderLoginScreen();
                 return;
             }
 
-            let mainContent = '';
-            if (activeTab === 'course') {
-                mainContent = renderCourseHome();
-            } else if (activeTab === 'forum') {
-                mainContent = renderForumTab();
-            } else if (activeTab === 'spreadsheet') {
-                mainContent = renderSpreadsheetTab();
-            }
+            let contentHtml = '';
+            if (activeTab === 'course') contentHtml = renderCourseHome();
+            else if (activeTab === 'forum') contentHtml = renderForumTab();
+            else if (activeTab === 'spreadsheet') contentHtml = renderSpreadsheetTab();
 
-            root.innerHTML = `
+            appEl.innerHTML = `
                 ${renderNavbar()}
-                ${mainContent}
-                <footer class="bg-white border-t border-stone-200 py-4 px-6 text-center text-xs text-stone-500 mt-auto">
-                    &copy; 2026 LMS PLTS · Energi Baru Terbarukan (Kelas 39 · Semester 5) · Pembuat: I Kadek Satriantara (2415061003)
+                ${contentHtml}
+                <footer class="bg-white border-t border-stone-200 py-4 px-4 text-center text-xs text-stone-500 mt-auto">
+                    <span class="font-bold text-stone-700">LMS PLTS</span> · Energi Baru Terbarukan (Kelas 39 · Semester 5) · Pemetaan TPACK oleh <strong>I Kadek Satriantara (2415061003)</strong>
                 </footer>
             `;
         }
 
-        // Muat data tersimpan dan jalankan render awal
-        window.onload = function () {
-            loadState();
-            renderApp();
-        };
+        // Muat data tersimpan dari browser lalu render halaman awal
+        loadState();
+        renderApp();
     </script>
 </body>
 </html>
