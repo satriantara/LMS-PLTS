@@ -103,6 +103,63 @@
         };
 
         /**
+         * Katalog Bagian Standar Isi Pertemuan (Dapat dihapus & ditambahkan kembali oleh Guru)
+         */
+        const DEFAULT_SECTION_KEYS = ['pendahuluan', 'materi', 'aktivitas', 'game', 'project', 'evaluasi', 'diskusi'];
+
+        const SECTION_CATALOG = {
+            pendahuluan: {
+                key: 'pendahuluan',
+                title: 'PENDAHULUAN',
+                icon: 'fa-compass',
+                badgeStyle: 'bg-amber-100 text-amber-800',
+                defaultDesc: 'Pengantar dan capaian pembelajaran pada pertemuan ini.'
+            },
+            materi: {
+                key: 'materi',
+                title: 'MATERI PEMBELAJARAN',
+                icon: 'fa-book-open',
+                badgeStyle: 'bg-yellow-100 text-yellow-800',
+                defaultDesc: 'Pelajari modul dan media pembelajaran digital berikut.'
+            },
+            aktivitas: {
+                key: 'aktivitas',
+                title: 'AKTIVITAS INTERAKTIF',
+                icon: 'fa-tasks',
+                badgeStyle: 'bg-orange-100 text-orange-800',
+                defaultDesc: 'Kerjakan aktivitas interaktif untuk memperdalam pemahaman.'
+            },
+            game: {
+                key: 'game',
+                title: 'GAME EDUKASI',
+                icon: 'fa-gamepad',
+                badgeStyle: 'bg-purple-100 text-purple-800',
+                defaultDesc: 'Mainkan game edukasi interaktif berikut untuk mengasah pemahaman secara menyenangkan.'
+            },
+            project: {
+                key: 'project',
+                title: 'PROJECT & KARYA',
+                icon: 'fa-solar-panel',
+                badgeStyle: 'bg-stone-200 text-stone-800',
+                defaultDesc: 'Tugas berbasis karya dan perancangan sistem PLTS.'
+            },
+            evaluasi: {
+                key: 'evaluasi',
+                title: 'EVALUASI AKHIR (1 NILAI)',
+                icon: 'fa-clipboard-check',
+                badgeStyle: 'bg-rose-100 text-rose-800',
+                defaultDesc: 'Kuis evaluasi akhir pertemuan. Skor Anda tercatat otomatis ke rekap guru.'
+            },
+            diskusi: {
+                key: 'diskusi',
+                title: 'FORUM DISKUSI',
+                icon: 'fa-comment-dots',
+                badgeStyle: 'bg-emerald-100 text-emerald-800',
+                defaultDesc: 'Ruang diskusi dan tanya jawab bersama kelas.'
+            }
+        };
+
+        /**
          * ============================================================================
          * 2. KONTEN E-BOOK TERSTRUKTUR (PERTEMUAN 1 & PERTEMUAN 2)
          * ============================================================================
@@ -384,6 +441,7 @@
                         pedagogy: 'Ceramah, Diskusi (Model CAFE)'
                     },
                     expanded: true,
+                    activeSections: [...DEFAULT_SECTION_KEYS],
                     pendahuluan: {
                         desc: 'Membangun pemahaman dasar mengenai definisi PLTS atap skala domestik, kategori sistem energi, serta perbedaan energi konvensional dan energi surya.',
                         items: [
@@ -505,6 +563,7 @@
                         pedagogy: 'Demonstrasi visual & Praktik Identifikasi (Model ADC)'
                     },
                     expanded: false,
+                    activeSections: [...DEFAULT_SECTION_KEYS],
                     pendahuluan: {
                         desc: 'Mengenali nama, bentuk fisik, fungsi, serta simbol diagram blok perangkat keras utama dalam sistem PLTS atap rumahan.',
                         items: [
@@ -632,6 +691,7 @@
                         pedagogy: 'Diskusi Kelompok & Tanya Jawab (Model PEDATI)'
                     },
                     expanded: false,
+                    activeSections: [...DEFAULT_SECTION_KEYS],
                     pendahuluan: {
                         desc: 'Mempelajari mekanisme sebab-akibat konversi cahaya matahari menjadi energi listrik secara atomik pada sambungan semikonduktor P-N.',
                         items: [
@@ -734,6 +794,7 @@
                         pedagogy: 'Eksplorasi mandiri, Diskusi'
                     },
                     expanded: false,
+                    activeSections: [...DEFAULT_SECTION_KEYS],
                     pendahuluan: {
                         desc: 'Mempelajari hubungan sebab-akibat perubahan output daya akibat suhu modul dan radiasi matahari melalui simulasi NREL PVWatts.',
                         items: [
@@ -834,6 +895,7 @@
                         pedagogy: 'Ceramah, Latihan / Praktik digital'
                     },
                     expanded: false,
+                    activeSections: [...DEFAULT_SECTION_KEYS],
                     pendahuluan: {
                         desc: 'Mengikuti tahapan sistematis dalam menghitung kapasitas beban rumah dan ukuran modul surya menggunakan Google Sheets.',
                         items: [
@@ -1228,6 +1290,7 @@
                         meetings = parsed.meetings.map(m => ({
                             ...m,
                             modelCode: m.modelCode || 'CAFE',
+                            activeSections: Array.isArray(m.activeSections) ? m.activeSections : [...DEFAULT_SECTION_KEYS],
                             game: m.game || { desc: 'Mainkan game edukasi interaktif berikut.', items: [] }
                         }));
                     }
@@ -1894,10 +1957,29 @@
             renderApp();
         }
 
+        function getMeetingSectionsList(meeting) {
+            const keys = Array.isArray(meeting.activeSections) ? meeting.activeSections : [...DEFAULT_SECTION_KEYS];
+            return keys
+                .map(key => {
+                    const catalogMeta = SECTION_CATALOG[key];
+                    const customMeta = meeting[key] || {};
+                    if (!catalogMeta && !customMeta.title) return null;
+                    return {
+                        key,
+                        title: customMeta.title || (catalogMeta ? catalogMeta.title : key.toUpperCase()),
+                        icon: customMeta.icon || (catalogMeta ? catalogMeta.icon : 'fa-folder-open'),
+                        badgeStyle: customMeta.badgeStyle || (catalogMeta ? catalogMeta.badgeStyle : 'bg-amber-100 text-amber-800'),
+                        kind: catalogMeta ? key : (customMeta.kind || 'materi')
+                    };
+                })
+                .filter(Boolean);
+        }
+
         function renderMeetingAccordion(meeting) {
             const isGuru = currentUser.role === 'guru';
             const tpack = meeting.tpack || { knowledgeType: 'Konsep', technology: 'LMS PLTS', pedagogy: 'Diskusi' };
             const modelInfo = LEARNING_MODELS[meeting.modelCode] || LEARNING_MODELS.CAFE;
+            const activeSectionsList = getMeetingSectionsList(meeting);
 
             return `
                 <div class="bg-white rounded-2xl border border-stone-200/90 shadow-2xs overflow-hidden">
@@ -1936,7 +2018,11 @@
 
                         ${isGuru ? `
                             <div class="flex items-center gap-1.5 shrink-0" onclick="event.stopPropagation()">
-                                <button onclick="openAddContentModal('${meeting.id}')" title="Tambah Konten"
+                                <button onclick="openAddMeetingSectionModal('${meeting.id}')" title="Tambah / Kelola Bagian Isi Pertemuan"
+                                    class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold flex items-center gap-1">
+                                    <i class="fas fa-layer-group text-amber-600"></i> <span class="hidden md:inline">+ Bagian</span>
+                                </button>
+                                <button onclick="openAddContentModal('${meeting.id}')" title="Tambah Konten Item"
                                     class="px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-500 text-stone-950 text-xs font-bold flex items-center gap-1">
                                     <i class="fas fa-plus"></i> <span class="hidden sm:inline">Tambah Isi</span>
                                 </button>
@@ -1955,80 +2041,129 @@
                     ${meeting.expanded ? `
                         <div class="p-4 sm:p-7 space-y-7 bg-white border-t border-stone-200">
                             ${isGuru ? `
-                                <div class="p-3.5 rounded-xl bg-stone-50 border border-stone-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                                <div class="p-3.5 rounded-xl bg-stone-50 border border-stone-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
                                     <div class="text-stone-700">
                                         <strong class="text-stone-900">Catatan Desain Guru (${modelInfo.name}):</strong> ${modelInfo.description}
                                     </div>
-                                    <button onclick="openEditMeetingModal('${meeting.id}')" class="shrink-0 text-amber-700 font-bold hover:underline">
-                                        Ganti Model
-                                    </button>
+                                    <div class="flex items-center gap-3 shrink-0">
+                                        <button onclick="openAddMeetingSectionModal('${meeting.id}')" class="px-3 py-1.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold flex items-center gap-1">
+                                            <i class="fas fa-plus-circle text-amber-700"></i> Tambah Bagian Isi Pertemuan
+                                        </button>
+                                        <button onclick="openEditMeetingModal('${meeting.id}')" class="text-amber-700 font-bold hover:underline">
+                                            Ganti Model
+                                        </button>
+                                    </div>
                                 </div>
                             ` : ''}
 
-                            ${renderSectionBlock(meeting, 'pendahuluan', '1. PENDAHULUAN', 'fa-compass', 'bg-amber-100 text-amber-800')}
-                            ${renderSectionBlock(meeting, 'materi', '2. MATERI PEMBELAJARAN', 'fa-book-open', 'bg-yellow-100 text-yellow-800')}
-                            ${renderSectionBlock(meeting, 'aktivitas', '3. AKTIVITAS INTERAKTIF', 'fa-tasks', 'bg-orange-100 text-orange-800')}
-                            ${renderSectionBlock(meeting, 'game', '4. GAME EDUKASI', 'fa-gamepad', 'bg-purple-100 text-purple-800')}
-                            ${renderSectionBlock(meeting, 'project', '5. PROJECT & KARYA', 'fa-solar-panel', 'bg-stone-200 text-stone-800')}
-                            ${renderSectionBlock(meeting, 'evaluasi', '6. EVALUASI AKHIR (1 NILAI)', 'fa-clipboard-check', 'bg-rose-100 text-rose-800')}
-                            ${renderSectionBlock(meeting, 'diskusi', '7. FORUM DISKUSI', 'fa-comment-dots', 'bg-emerald-100 text-emerald-800')}
+                            ${activeSectionsList.length === 0 ? `
+                                <div class="p-6 rounded-2xl border-2 border-dashed border-stone-200 bg-stone-50 text-center space-y-2">
+                                    <p class="text-xs sm:text-sm text-stone-500 font-medium">Semua bagian isi pada pertemuan ini telah dihapus.</p>
+                                    ${isGuru ? `
+                                        <button onclick="openAddMeetingSectionModal('${meeting.id}')"
+                                            class="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-500 text-stone-950 text-xs font-bold inline-flex items-center gap-1.5">
+                                            <i class="fas fa-plus"></i> Tambah Bagian Isi Pertemuan
+                                        </button>
+                                    ` : ''}
+                                </div>
+                            ` : activeSectionsList.map((sec, sIdx) =>
+                                renderSectionBlock(
+                                    meeting,
+                                    sec.key,
+                                    `${sIdx + 1}. ${sec.title}`,
+                                    sec.icon,
+                                    sec.badgeStyle,
+                                    sIdx,
+                                    activeSectionsList.length
+                                )
+                            ).join('')}
+
+                            ${isGuru && activeSectionsList.length > 0 ? `
+                                <div class="pt-2 border-t border-dashed border-stone-200 flex justify-center">
+                                    <button onclick="openAddMeetingSectionModal('${meeting.id}')"
+                                        class="px-4 py-2 rounded-xl border border-amber-300 bg-amber-50/70 hover:bg-amber-100 text-amber-950 text-xs font-bold inline-flex items-center gap-1.5 transition">
+                                        <i class="fas fa-plus-circle text-amber-600"></i> Tambah Bagian Isi Pertemuan Baru
+                                    </button>
+                                </div>
+                            ` : ''}
                         </div>
                     ` : ''}
                 </div>
             `;
         }
 
-        function renderSectionBlock(meeting, sectionKey, sectionHeading, iconClass, badgeStyle) {
+        function renderSectionBlock(meeting, sectionKey, sectionHeading, iconClass, badgeStyle, sectionIndex = 0, totalSections = 1) {
             const section = meeting[sectionKey] || { desc: '', items: [] };
             const isGuru = currentUser.role === 'guru';
+            const effectiveType = SECTION_CATALOG[sectionKey] ? sectionKey : (section.kind || 'materi');
 
             return `
                 <div>
-                    <div class="bg-amber-50 border-l-4 border-amber-400 text-stone-900 font-bold text-xs sm:text-sm uppercase tracking-wider px-4 py-2.5 rounded-r-lg flex items-center justify-between">
+                    <div class="bg-amber-50 border-l-4 border-amber-400 text-stone-900 font-bold text-xs sm:text-sm uppercase tracking-wider px-3 sm:px-4 py-2.5 rounded-r-lg flex flex-wrap items-center justify-between gap-2">
                         <span>${sectionHeading}</span>
                         ${isGuru ? `
-                            <button onclick="openAddContentModal('${meeting.id}', '${sectionKey}')"
-                                class="text-[11px] font-semibold bg-amber-400/30 hover:bg-amber-400/50 text-stone-900 px-2.5 py-0.5 rounded-md normal-case tracking-normal">
-                                + Tambah Item
-                            </button>
+                            <div class="flex flex-wrap items-center gap-1.5 normal-case tracking-normal">
+                                <button onclick="moveMeetingSection('${meeting.id}', '${sectionKey}', -1)" ${sectionIndex === 0 ? 'disabled' : ''} title="Geser bagian ke atas"
+                                    class="px-2 py-1 rounded-md bg-white/90 hover:bg-white border border-amber-200 text-stone-600 disabled:opacity-35 text-[11px]">
+                                    <i class="fas fa-arrow-up"></i>
+                                </button>
+                                <button onclick="moveMeetingSection('${meeting.id}', '${sectionKey}', 1)" ${sectionIndex >= totalSections - 1 ? 'disabled' : ''} title="Geser bagian ke bawah"
+                                    class="px-2 py-1 rounded-md bg-white/90 hover:bg-white border border-amber-200 text-stone-600 disabled:opacity-35 text-[11px]">
+                                    <i class="fas fa-arrow-down"></i>
+                                </button>
+                                <button onclick="openAddContentModal('${meeting.id}', '${sectionKey}')"
+                                    class="text-[11px] font-bold bg-amber-400/45 hover:bg-amber-400/75 text-stone-950 px-2.5 py-1 rounded-md">
+                                    + Tambah Item
+                                </button>
+                                <button onclick="confirmDeleteMeetingSection('${meeting.id}', '${sectionKey}', '${escapeHtml(sectionHeading)}')" title="Hapus bagian ini dari pertemuan"
+                                    class="text-[11px] font-bold bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 px-2.5 py-1 rounded-md flex items-center gap-1 transition">
+                                    <i class="fas fa-trash-alt text-[10px]"></i> Hapus Bagian
+                                </button>
+                            </div>
                         ` : ''}
                     </div>
 
                     <div class="mt-3 mb-4 flex items-start justify-between gap-3">
                         <p class="text-xs sm:text-sm text-stone-600 leading-relaxed flex-1">${section.desc}</p>
                         ${isGuru ? `
-                            <button onclick="openEditSectionDescModal('${meeting.id}', '${sectionKey}', '${sectionHeading}')"
+                            <button onclick="openEditSectionDescModal('${meeting.id}', '${sectionKey}', '${escapeHtml(sectionHeading)}')"
                                 class="shrink-0 px-2.5 py-1 rounded-lg border border-stone-200 bg-stone-50 hover:bg-amber-50 text-stone-600 text-[11px] font-semibold flex items-center gap-1">
-                                <i class="fas fa-pen text-[10px]"></i> <span>Edit Teks</span>
+                                <i class="fas fa-pen text-[10px]"></i> <span>Edit Judul &amp; Teks</span>
                             </button>
                         ` : ''}
                     </div>
 
                     ${section.items.length === 0 ? `
-                        <div class="text-xs text-stone-400 italic py-2.5 px-3 bg-stone-50 rounded-xl border border-dashed border-stone-200">
-                            Belum ada item pada bagian ini.
+                        <div class="text-xs text-stone-400 italic py-2.5 px-3 bg-stone-50 rounded-xl border border-dashed border-stone-200 flex items-center justify-between gap-2">
+                            <span>Belum ada item pada bagian ini.</span>
+                            ${isGuru ? `
+                                <button onclick="confirmDeleteMeetingSection('${meeting.id}', '${sectionKey}', '${escapeHtml(sectionHeading)}')"
+                                    class="not-italic text-[11px] font-semibold text-rose-600 hover:underline">
+                                    Hapus bagian kosong ini
+                                </button>
+                            ` : ''}
                         </div>
                     ` : `
                         <div class="divide-y divide-stone-200 border-t border-b border-stone-200">
-                            ${section.items.map(item => renderSectionItemRow(meeting, sectionKey, item, iconClass, badgeStyle)).join('')}
+                            ${section.items.map(item => renderSectionItemRow(meeting, sectionKey, effectiveType, item, iconClass, badgeStyle)).join('')}
                         </div>
                     `}
                 </div>
             `;
         }
 
-        function renderSectionItemRow(meeting, sectionKey, item, iconClass, badgeStyle) {
+        function renderSectionItemRow(meeting, sectionKey, effectiveType, item, iconClass, badgeStyle) {
             const isGuru = currentUser.role === 'guru';
             const isDone = !!completedItems[`${currentUser.username}_${item.id}`];
 
             let metaText = '';
-            if (sectionKey === 'pendahuluan') metaText = item.subtitle || 'Informasi Pendahuluan';
-            if (sectionKey === 'materi') metaText = `${item.fileSize || 'Materi Digital'} · ${item.uploadedAt || 'Tersedia'}`;
-            if (sectionKey === 'aktivitas') metaText = item.deadline || 'Aktivitas Mandiri';
-            if (sectionKey === 'game') metaText = item.platform ? `Platform: ${item.platform}` : 'Game Edukasi Interaktif';
-            if (sectionKey === 'project') metaText = item.deadline || 'Penugasan Project';
-            if (sectionKey === 'evaluasi') metaText = `Durasi: ${item.duration || '15 Menit'} · KKM: ${item.passingScore || 75} · ${item.questions?.length || 0} Soal`;
-            if (sectionKey === 'diskusi') metaText = `${item.posts?.length || 0} Tanggapan Diskusi`;
+            if (effectiveType === 'pendahuluan') metaText = item.subtitle || 'Informasi Pendahuluan';
+            if (effectiveType === 'materi') metaText = `${item.fileSize || 'Materi Digital'} · ${item.uploadedAt || 'Tersedia'}`;
+            if (effectiveType === 'aktivitas') metaText = item.deadline || 'Aktivitas Mandiri';
+            if (effectiveType === 'game') metaText = item.platform ? `Platform: ${item.platform}` : 'Game Edukasi Interaktif';
+            if (effectiveType === 'project') metaText = item.deadline || 'Penugasan Project';
+            if (effectiveType === 'evaluasi') metaText = `Durasi: ${item.duration || '15 Menit'} · KKM: ${item.passingScore || 75} · ${item.questions?.length || 0} Soal`;
+            if (effectiveType === 'diskusi') metaText = `${item.posts?.length || 0} Tanggapan Diskusi`;
 
             return `
                 <div class="py-3.5 px-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-amber-50/40 transition">
@@ -2054,7 +2189,7 @@
                                 ` : ''}
                             </div>
                             <div class="text-xs text-stone-500 mt-1">
-                                ${sectionKey === 'diskusi' ? item.prompt : metaText}
+                                ${effectiveType === 'diskusi' ? item.prompt : metaText}
                             </div>
                         </div>
                     </div>
@@ -2066,7 +2201,7 @@
                                     ? 'bg-emerald-50 text-emerald-700 border-emerald-300 font-semibold'
                                     : 'bg-white text-stone-700 border-stone-300 hover:border-amber-400 hover:bg-amber-50'
                             }">
-                            ${isDone ? '<i class="fas fa-check mr-1"></i> Selesai' : (sectionKey === 'game' ? 'Mainkan' : 'Buka / Kerjakan')}
+                            ${isDone ? '<i class="fas fa-check mr-1"></i> Selesai' : (effectiveType === 'game' ? 'Mainkan' : 'Buka / Kerjakan')}
                         </button>
 
                         ${isGuru ? `
@@ -2097,28 +2232,30 @@
             const item = section.items.find(i => i.id === itemId);
             if (!item) return;
 
+            const effectiveType = SECTION_CATALOG[sectionKey] ? sectionKey : (section.kind || 'materi');
+
             activeModalItem = {
                 meetingTitle: meeting.title,
                 itemId: item.id,
                 itemTitle: item.title,
-                activityType: sectionKey === 'materi' ? 'Membaca / Menonton Materi' : 'Aktivitas Belajar',
+                activityType: effectiveType === 'materi' ? 'Membaca / Menonton Materi' : 'Aktivitas Belajar',
                 openedAt: Date.now()
             };
 
-            if (sectionKey === 'pendahuluan' || sectionKey === 'materi') {
+            if (effectiveType === 'pendahuluan' || effectiveType === 'materi') {
                 renderMaterialViewerModal(meeting, sectionKey, item);
-            } else if (sectionKey === 'aktivitas') {
+            } else if (effectiveType === 'aktivitas') {
                 if (item.interactionType === 'polling_cafe') renderPollingCafeModal(meeting, item);
                 else if (item.interactionType === 'matching_adc') renderMatchingAdcModal(meeting, item);
                 else if (item.interactionType === 'troubleshooting_pedati') renderTroubleshootingPedatiModal(meeting, item);
                 else renderSubmissionModal(meeting, sectionKey, item);
-            } else if (sectionKey === 'project') {
+            } else if (effectiveType === 'project') {
                 renderSubmissionModal(meeting, sectionKey, item);
-            } else if (sectionKey === 'game') {
+            } else if (effectiveType === 'game') {
                 renderGameModal(meeting, item);
-            } else if (sectionKey === 'evaluasi') {
+            } else if (effectiveType === 'evaluasi') {
                 renderQuizModal(meeting, item);
-            } else if (sectionKey === 'diskusi') {
+            } else if (effectiveType === 'diskusi') {
                 renderDiscussionModal(meeting, item);
             }
         }
@@ -2737,7 +2874,9 @@
                         <h1 class="text-xl sm:text-2xl font-extrabold text-stone-900">Forum Diskusi Materi PLTS</h1>
                     </div>
                     <div class="space-y-4">
-                        ${meetings.map(m => (m.diskusi.items || []).map(f => `
+                        ${meetings
+                            .filter(m => !Array.isArray(m.activeSections) || m.activeSections.includes('diskusi'))
+                            .map(m => ((m.diskusi && m.diskusi.items) || []).map(f => `
                             <div class="bg-white rounded-2xl border border-stone-200 p-5 shadow-2xs">
                                 <div class="flex items-center justify-between gap-2 pb-3 border-b border-stone-100">
                                     <div>
@@ -2918,6 +3057,7 @@
                 modelCode,
                 tpack: { knowledgeType: 'Konsep', technology: 'Media Digital', pedagogy: modelCode },
                 expanded: true,
+                activeSections: [...DEFAULT_SECTION_KEYS],
                 pendahuluan: { desc: 'Pengantar pertemuan.', items: [] },
                 materi: { desc: 'Materi pembelajaran digital.', items: [] },
                 aktivitas: { desc: 'Aktivitas belajar siswa.', items: [] },
@@ -2929,6 +3069,212 @@
             saveState();
             closeModal();
             showToast('Pertemuan baru ditambahkan!', 'success');
+            renderApp();
+        }
+
+        function moveMeetingSection(meetingId, sectionKey, direction) {
+            const meeting = meetings.find(m => m.id === meetingId);
+            if (!meeting) return;
+            if (!Array.isArray(meeting.activeSections)) {
+                meeting.activeSections = [...DEFAULT_SECTION_KEYS];
+            }
+            const idx = meeting.activeSections.indexOf(sectionKey);
+            const targetIdx = idx + direction;
+            if (idx < 0 || targetIdx < 0 || targetIdx >= meeting.activeSections.length) return;
+
+            const temp = meeting.activeSections[idx];
+            meeting.activeSections[idx] = meeting.activeSections[targetIdx];
+            meeting.activeSections[targetIdx] = temp;
+            saveState();
+            renderApp();
+        }
+
+        function confirmDeleteMeetingSection(meetingId, sectionKey, displayHeading) {
+            const meeting = meetings.find(m => m.id === meetingId);
+            if (!meeting) return;
+            const itemCount = (meeting[sectionKey] && Array.isArray(meeting[sectionKey].items))
+                ? meeting[sectionKey].items.length
+                : 0;
+
+            document.getElementById('modal-root').innerHTML = `
+                <div class="fixed inset-0 bg-stone-900/55 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+                    <div class="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-stone-200 space-y-4">
+                        <div class="flex items-start gap-3">
+                            <div class="w-10 h-10 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
+                                <i class="fas fa-trash-alt text-base"></i>
+                            </div>
+                            <div>
+                                <h3 class="text-base font-bold text-stone-900">Hapus Bagian Isi Pertemuan?</h3>
+                                <p class="text-xs text-stone-600 mt-1 leading-relaxed">
+                                    Anda akan menghapus bagian <strong>${displayHeading}</strong> dari <strong>${escapeHtml(meeting.title)}</strong>.
+                                    ${itemCount > 0 ? `<br><span class="text-amber-800 font-semibold">Catatan: Terdapat ${itemCount} item di dalamnya. Jika bagian ini ditambahkan kembali nanti, item tetap tersimpan.</span>` : ''}
+                                </p>
+                            </div>
+                        </div>
+                        <div class="flex justify-end gap-2 pt-2">
+                            <button type="button" onclick="closeModal()"
+                                class="px-4 py-2 rounded-xl border border-stone-300 text-stone-700 text-xs font-semibold hover:bg-stone-50">
+                                Batal
+                            </button>
+                            <button type="button" onclick="executeDeleteMeetingSection('${meetingId}', '${sectionKey}')"
+                                class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5">
+                                <i class="fas fa-trash"></i> Ya, Hapus Bagian
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function executeDeleteMeetingSection(meetingId, sectionKey) {
+            const meeting = meetings.find(m => m.id === meetingId);
+            if (!meeting) return;
+            if (!Array.isArray(meeting.activeSections)) {
+                meeting.activeSections = [...DEFAULT_SECTION_KEYS];
+            }
+            meeting.activeSections = meeting.activeSections.filter(k => k !== sectionKey);
+            saveState();
+            closeModal();
+            showToast('Bagian isi pertemuan berhasil dihapus!', 'success');
+            renderApp();
+        }
+
+        function openAddMeetingSectionModal(meetingId) {
+            const meeting = meetings.find(m => m.id === meetingId);
+            if (!meeting) return;
+            const currentKeys = Array.isArray(meeting.activeSections) ? meeting.activeSections : [...DEFAULT_SECTION_KEYS];
+            const missingStandardSections = DEFAULT_SECTION_KEYS
+                .filter(k => !currentKeys.includes(k))
+                .map(k => SECTION_CATALOG[k]);
+
+            document.getElementById('modal-root').innerHTML = `
+                <div class="fixed inset-0 bg-stone-900/55 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+                    <div class="bg-white rounded-2xl max-w-xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-stone-200 overflow-hidden">
+                        <div class="bg-stone-900 text-white px-6 py-4 flex items-center justify-between border-b-2 border-amber-400">
+                            <div>
+                                <div class="text-[11px] uppercase tracking-wider text-amber-300 font-semibold">${escapeHtml(meeting.title)}</div>
+                                <h3 class="text-base font-bold mt-0.5">Tambah Bagian Isi Pertemuan</h3>
+                            </div>
+                            <button onclick="closeModal()" class="text-white/80 hover:text-white p-1"><i class="fas fa-times"></i></button>
+                        </div>
+
+                        <div class="p-6 overflow-y-auto space-y-6">
+                            <div>
+                                <div class="text-xs font-extrabold uppercase tracking-wider text-stone-700 mb-2.5">
+                                    1. Bagian Standar yang Belum Aktif di Pertemuan Ini
+                                </div>
+                                ${missingStandardSections.length === 0 ? `
+                                    <div class="p-3.5 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-500">
+                                        Semua 7 bagian standar sudah aktif pada pertemuan ini. Anda dapat membuat bagian baru kustom di bawah.
+                                    </div>
+                                ` : `
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                        ${missingStandardSections.map(sec => `
+                                            <button type="button" onclick="addExistingSectionToMeeting('${meetingId}', '${sec.key}')"
+                                                class="p-3 rounded-xl border border-stone-200 hover:border-amber-400 bg-white hover:bg-amber-50/60 text-left flex items-center justify-between gap-2 transition">
+                                                <div class="flex items-center gap-2.5 min-w-0">
+                                                    <div class="w-8 h-8 rounded-lg ${sec.badgeStyle} flex items-center justify-center shrink-0">
+                                                        <i class="fas ${sec.icon} text-xs"></i>
+                                                    </div>
+                                                    <span class="text-xs font-bold text-stone-800 truncate">${sec.title}</span>
+                                                </div>
+                                                <span class="px-2 py-1 rounded-md bg-amber-400 text-stone-950 text-[11px] font-bold shrink-0">+ Tambah</span>
+                                            </button>
+                                        `).join('')}
+                                    </div>
+                                `}
+                            </div>
+
+                            <form onsubmit="saveCustomMeetingSection(event, '${meetingId}')" class="pt-4 border-t border-stone-200 space-y-3.5">
+                                <div class="text-xs font-extrabold uppercase tracking-wider text-stone-700">
+                                    2. Buat Bagian Isi Pertemuan Baru (Kustom)
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-stone-700 mb-1">Judul Bagian Baru *</label>
+                                    <input id="custom-section-title" type="text" required placeholder="Contoh: SIMULASI VIRTUAL / REFLEKSI BELAJAR / STUDI KASUS"
+                                        class="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 text-sm">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-stone-700 mb-1">Jenis Interaksi Konten *</label>
+                                    <select id="custom-section-kind" class="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 text-sm bg-white">
+                                        <option value="materi">Bacaan / E-Book / Video / Tautan</option>
+                                        <option value="aktivitas">Tugas / Jawaban Singkat / Analisis</option>
+                                        <option value="game">Game Edukasi / Simulasi Interaktif</option>
+                                        <option value="project">Project / Pengumpulan Karya</option>
+                                        <option value="diskusi">Forum Diskusi Kelas</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-stone-700 mb-1">Teks Pengantar Bagian</label>
+                                    <textarea id="custom-section-desc" rows="2" placeholder="Tuliskan penjelasan singkat untuk siswa mengenai bagian ini..."
+                                        class="w-full px-3.5 py-2 rounded-xl border border-stone-300 text-sm"></textarea>
+                                </div>
+                                <div class="flex justify-end gap-2 pt-1">
+                                    <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-stone-300 text-xs font-semibold">Tutup</button>
+                                    <button type="submit" class="px-5 py-2 rounded-xl bg-amber-400 hover:bg-amber-500 text-stone-950 text-xs font-bold">
+                                        <i class="fas fa-plus mr-1"></i> Tambahkan Bagian Baru
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function addExistingSectionToMeeting(meetingId, sectionKey) {
+            const meeting = meetings.find(m => m.id === meetingId);
+            if (!meeting) return;
+            if (!Array.isArray(meeting.activeSections)) {
+                meeting.activeSections = [...DEFAULT_SECTION_KEYS];
+            }
+            if (!meeting.activeSections.includes(sectionKey)) {
+                meeting.activeSections.push(sectionKey);
+            }
+            if (!meeting[sectionKey]) {
+                const meta = SECTION_CATALOG[sectionKey];
+                meeting[sectionKey] = {
+                    desc: meta ? meta.defaultDesc : 'Konten pembelajaran.',
+                    items: []
+                };
+            }
+            meeting.expanded = true;
+            saveState();
+            closeModal();
+            showToast(`Bagian "${SECTION_CATALOG[sectionKey]?.title || sectionKey}" berhasil ditambahkan!`, 'success');
+            renderApp();
+        }
+
+        function saveCustomMeetingSection(e, meetingId) {
+            e.preventDefault();
+            const meeting = meetings.find(m => m.id === meetingId);
+            if (!meeting) return;
+
+            const rawTitle = document.getElementById('custom-section-title').value.trim().toUpperCase();
+            const kind = document.getElementById('custom-section-kind').value || 'materi';
+            const desc = document.getElementById('custom-section-desc').value.trim() || 'Pelajari dan selesaikan item pada bagian ini.';
+
+            const kindMeta = SECTION_CATALOG[kind] || SECTION_CATALOG.materi;
+            const customKey = 'sec_' + Date.now();
+
+            meeting[customKey] = {
+                title: rawTitle,
+                icon: kindMeta.icon,
+                badgeStyle: kindMeta.badgeStyle,
+                kind,
+                desc,
+                items: []
+            };
+
+            if (!Array.isArray(meeting.activeSections)) {
+                meeting.activeSections = [...DEFAULT_SECTION_KEYS];
+            }
+            meeting.activeSections.push(customKey);
+            meeting.expanded = true;
+
+            saveState();
+            closeModal();
+            showToast(`Bagian baru "${rawTitle}" berhasil ditambahkan!`, 'success');
             renderApp();
         }
 
@@ -2975,12 +3321,22 @@
         function openEditSectionDescModal(meetingId, sectionKey, sectionHeading) {
             const meeting = meetings.find(m => m.id === meetingId);
             const currentDesc = (meeting[sectionKey] && meeting[sectionKey].desc) || '';
+            const catalogMeta = SECTION_CATALOG[sectionKey];
+            const currentTitle = (meeting[sectionKey] && meeting[sectionKey].title) || (catalogMeta ? catalogMeta.title : sectionHeading.replace(/^\d+\.\s*/, ''));
+
             document.getElementById('modal-root').innerHTML = `
                 <div class="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
                     <div class="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-stone-200">
-                        <h3 class="text-base font-bold text-stone-900 mb-3">Edit Teks Pengantar: ${sectionHeading}</h3>
+                        <h3 class="text-base font-bold text-stone-900 mb-3">Edit Judul &amp; Teks Pengantar Bagian</h3>
                         <form onsubmit="saveSectionDesc(event, '${meetingId}', '${sectionKey}')" class="space-y-4">
-                            <textarea id="edit-section-desc-input" rows="4" required class="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 text-sm">${currentDesc}</textarea>
+                            <div>
+                                <label class="block text-xs font-bold text-stone-700 mb-1">Judul Bagian *</label>
+                                <input id="edit-section-title-input" type="text" value="${escapeHtml(currentTitle)}" required class="w-full px-3.5 py-2 rounded-xl border border-stone-300 text-sm">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-stone-700 mb-1">Teks Pengantar *</label>
+                                <textarea id="edit-section-desc-input" rows="4" required class="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 text-sm">${escapeHtml(currentDesc)}</textarea>
+                            </div>
                             <div class="flex justify-end gap-2">
                                 <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-stone-300 text-xs font-semibold">Batal</button>
                                 <button type="submit" class="px-5 py-2 rounded-xl bg-amber-400 text-stone-950 text-xs font-bold">Simpan</button>
@@ -2994,10 +3350,12 @@
         function saveSectionDesc(e, meetingId, sectionKey) {
             e.preventDefault();
             const meeting = meetings.find(m => m.id === meetingId);
+            if (!meeting[sectionKey]) meeting[sectionKey] = { desc: '', items: [] };
+            meeting[sectionKey].title = document.getElementById('edit-section-title-input').value.trim().toUpperCase();
             meeting[sectionKey].desc = document.getElementById('edit-section-desc-input').value.trim();
             saveState();
             closeModal();
-            showToast('Teks bagian diperbarui!', 'success');
+            showToast('Judul & teks bagian diperbarui!', 'success');
             renderApp();
         }
 
@@ -3401,6 +3759,12 @@
             pendingUploadedFile = null;
             removeExistingItemFile = false;
 
+            const meeting = meetings.find(m => m.id === meetingId);
+            const sectionsList = meeting ? getMeetingSectionsList(meeting) : Object.values(SECTION_CATALOG);
+            const selectedKey = sectionsList.some(s => s.key === defaultSection)
+                ? defaultSection
+                : (sectionsList[0]?.key || 'materi');
+
             document.getElementById('modal-root').innerHTML = `
                 <div class="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
                     <div class="bg-white rounded-2xl max-w-xl w-full max-h-[92vh] flex flex-col shadow-2xl border border-stone-200 overflow-hidden">
@@ -3415,15 +3779,11 @@
                         </div>
                         <form onsubmit="saveNewSectionContent(event, '${meetingId}')" class="p-6 overflow-y-auto space-y-4">
                             <div>
-                                <label class="block text-xs font-bold text-stone-700 mb-1">Bagian LMS *</label>
+                                <label class="block text-xs font-bold text-stone-700 mb-1">Bagian Isi Pertemuan *</label>
                                 <select id="content-section-select" class="w-full px-3.5 py-2.5 rounded-xl border border-stone-300 text-sm bg-white">
-                                    <option value="pendahuluan" ${defaultSection === 'pendahuluan' ? 'selected' : ''}>Pendahuluan</option>
-                                    <option value="materi" ${defaultSection === 'materi' ? 'selected' : ''}>Materi Pembelajaran</option>
-                                    <option value="aktivitas" ${defaultSection === 'aktivitas' ? 'selected' : ''}>Aktivitas Interaktif</option>
-                                    <option value="game" ${defaultSection === 'game' ? 'selected' : ''}>Game Edukasi</option>
-                                    <option value="project" ${defaultSection === 'project' ? 'selected' : ''}>Project</option>
-                                    <option value="evaluasi" ${defaultSection === 'evaluasi' ? 'selected' : ''}>Evaluasi / Kuis</option>
-                                    <option value="diskusi" ${defaultSection === 'diskusi' ? 'selected' : ''}>Forum Diskusi</option>
+                                    ${sectionsList.map((sec, idx) => `
+                                        <option value="${sec.key}" ${selectedKey === sec.key ? 'selected' : ''}>${idx + 1}. ${sec.title}</option>
+                                    `).join('')}
                                 </select>
                             </div>
                             <div>
@@ -3493,6 +3853,9 @@
             const body = document.getElementById('content-item-body').value.trim();
             const newId = `${sectionKey}-${Date.now()}`;
 
+            const sectionObj = meeting[sectionKey];
+            const effectiveType = SECTION_CATALOG[sectionKey] ? sectionKey : (sectionObj?.kind || 'materi');
+
             if (!pendingUploadedFile && !externalUrl && !body) {
                 showToast('Harap unggah file, masukkan tautan, atau isi teks materi terlebih dahulu.', 'warning');
                 return;
@@ -3527,8 +3890,12 @@
                 ? `Silakan pelajari file e-book/dokumen "${fileFields.fileName}" pada pratinjau di atas.`
                 : '';
 
-            if (sectionKey === 'pendahuluan') {
-                meeting.pendahuluan.items.push({
+            if (!meeting[sectionKey]) {
+                meeting[sectionKey] = { desc: '', items: [] };
+            }
+
+            if (effectiveType === 'pendahuluan') {
+                meeting[sectionKey].items.push({
                     id: newId,
                     title,
                     subtitle: fileFields.fileName ? `Lampiran: ${fileFields.fileName}` : 'Panduan Pendahuluan',
@@ -3536,8 +3903,8 @@
                     externalUrl,
                     ...fileFields
                 });
-            } else if (sectionKey === 'materi') {
-                meeting.materi.items.push({
+            } else if (effectiveType === 'materi') {
+                meeting[sectionKey].items.push({
                     id: newId,
                     title,
                     fileType: fileFields.fileType || (externalUrl ? 'LINK' : 'MODUL'),
@@ -3547,8 +3914,8 @@
                     externalUrl,
                     ...fileFields
                 });
-            } else if (sectionKey === 'aktivitas') {
-                meeting.aktivitas.items.push({
+            } else if (effectiveType === 'aktivitas') {
+                meeting[sectionKey].items.push({
                     id: newId,
                     title,
                     prompt: body || defaultDescription,
@@ -3556,16 +3923,16 @@
                     externalUrl,
                     ...fileFields
                 });
-            } else if (sectionKey === 'game') {
-                meeting.game.items.push({
+            } else if (effectiveType === 'game') {
+                meeting[sectionKey].items.push({
                     id: newId,
                     title,
                     externalUrl,
                     instructions: body || defaultDescription,
                     ...fileFields
                 });
-            } else if (sectionKey === 'project') {
-                meeting.project.items.push({
+            } else if (effectiveType === 'project') {
+                meeting[sectionKey].items.push({
                     id: newId,
                     title,
                     brief: body || defaultDescription,
@@ -3573,16 +3940,16 @@
                     externalUrl,
                     ...fileFields
                 });
-            } else if (sectionKey === 'evaluasi') {
-                meeting.evaluasi.items.push({
+            } else if (effectiveType === 'evaluasi') {
+                meeting[sectionKey].items.push({
                     id: newId,
                     title,
                     duration: '15 Menit',
                     passingScore: 75,
                     questions: [{ q: body || title, options: ['Pilihan A', 'Pilihan B', 'Pilihan C', 'Pilihan D'], answerIndex: 0 }]
                 });
-            } else if (sectionKey === 'diskusi') {
-                meeting.diskusi.items.push({
+            } else if (effectiveType === 'diskusi') {
+                meeting[sectionKey].items.push({
                     id: newId,
                     title,
                     prompt: body || defaultDescription,
@@ -3693,6 +4060,8 @@
             e.preventDefault();
             const meeting = meetings.find(m => m.id === meetingId);
             const item = meeting[sectionKey].items.find(i => i.id === itemId);
+            const effectiveType = SECTION_CATALOG[sectionKey] ? sectionKey : (meeting[sectionKey]?.kind || 'materi');
+
             item.title = document.getElementById('edit-item-title').value.trim();
             item.externalUrl = document.getElementById('edit-item-url').value.trim();
             const val = document.getElementById('edit-item-body').value.trim();
@@ -3710,16 +4079,16 @@
             } else if (removeExistingItemFile) {
                 delete item.fileDataUrl;
                 delete item.fileName;
-                if (sectionKey === 'materi') {
+                if (effectiveType === 'materi') {
                     item.fileType = item.externalUrl ? 'LINK' : 'MODUL';
                     item.fileSize = 'Tersedia';
                 }
             }
 
-            if (sectionKey === 'pendahuluan' || sectionKey === 'materi') item.content = val;
-            if (sectionKey === 'aktivitas' || sectionKey === 'diskusi') item.prompt = val;
-            if (sectionKey === 'game') item.instructions = val;
-            if (sectionKey === 'project') item.brief = val;
+            if (effectiveType === 'pendahuluan' || effectiveType === 'materi') item.content = val;
+            if (effectiveType === 'aktivitas' || effectiveType === 'diskusi') item.prompt = val;
+            if (effectiveType === 'game') item.instructions = val;
+            if (effectiveType === 'project') item.brief = val;
 
             pendingUploadedFile = null;
             removeExistingItemFile = false;
