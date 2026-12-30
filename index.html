@@ -1253,6 +1253,223 @@
             }
         }
 
+        let cloudSyncStatus = {
+            state: 'idle', // idle | loading | synced | empty | saving | error
+            updatedAt: '',
+            message: 'Menunggu sinkronisasi server...'
+        };
+
+        function sanitizeMeetingsForCloud(list) {
+            return list.map(m => {
+                const clone = JSON.parse(JSON.stringify(m));
+                delete clone.expanded; // status buka/tutup accordion cukup lokal per perangkat
+                Object.keys(clone).forEach(key => {
+                    if (clone[key] && Array.isArray(clone[key].items)) {
+                        clone[key].items.forEach(item => {
+                            // Hapus Base64 file lokal agar tidak melampaui batas ukuran sel Google Sheets
+                            if (item.fileDataUrl) delete item.fileDataUrl;
+                        });
+                    }
+                });
+                return clone;
+            });
+        }
+
+        function collectLocalFileDataMap(list) {
+            const map = {};
+            list.forEach(m => {
+                Object.keys(m).forEach(key => {
+                    if (m[key] && Array.isArray(m[key].items)) {
+                        m[key].items.forEach(item => {
+                            if (item.id && item.fileName && item.fileDataUrl) {
+                                map[item.id] = {
+                                    fileName: item.fileName,
+                                    fileDataUrl: item.fileDataUrl
+                                };
+                            }
+                        });
+                    }
+                });
+            });
+            return map;
+        }
+
+        function reRenderPreservingAuthInputs() {
+            const fieldIds = ['login-username', 'login-password', 'reg-name', 'reg-id', 'reg-dept', 'reg-username', 'reg-password'];
+            const saved = {};
+            let activeId = document.activeElement ? document.activeElement.id : '';
+            let selStart = null;
+            let selEnd = null;
+            if (!currentUser) {
+                fieldIds.forEach(id => {
+                    const el = document.getElementById(id);
+                    if (el) saved[id] = el.value;
+                });
+                const activeEl = document.activeElement;
+                if (activeEl && typeof activeEl.selectionStart === 'number') {
+                    selStart = activeEl.selectionStart;
+                    selEnd = activeEl.selectionEnd;
+                }
+            }
+            renderApp();
+            if (!currentUser) {
+                fieldIds.forEach(id => {
+                    const el = document.getElementById(id);
+                    if (el && saved[id] !== undefined) el.value = saved[id];
+                });
+                if (activeId) {
+                    const restoredEl = document.getElementById(activeId);
+                    if (restoredEl) {
+                        restoredEl.focus();
+                        if (selStart !== null && typeof restoredEl.setSelectionRange === 'function') {
+                            try { restoredEl.setSelectionRange(selStart, selEnd); } catch (_) {}
+                        }
+                    }
+                }
+            }
+        }
+
+        async function syncSharedStateToServer(silent = false) {
+            const url = (sheetConfig.webhookUrl || HARDCODED_WEBHOOK_URL || '').trim();
+            if (!url.startsWith('http')) {
+                if (!silent) showToast('URL Google Apps Script belum diatur.', 'warning');
+                return false;
+            }
+            if (!currentUser || currentUser.role !== 'guru') return false;
+
+            cloudSyncStatus = {
+                state: 'saving',
+                updatedAt: cloudSyncStatus.updatedAt,
+                message: 'Mengirim konten ke Google Sheets...'
+            };
+
+            try {
+                await fetch(url, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify({
+                        action: 'save_state',
+                        state: {
+                            courseInfo,
+                            teacherGreeting,
+                            meetings: sanitizeMeetingsForCloud(meetings),
+                            users: USERS_DB
+                        }
+                    })
+                });
+                cloudSyncStatus = {
+                    state: 'synced',
+                    updatedAt: new Date().toISOString(),
+                    message: `Konten tersinkron ke server (${formatNow()})`
+                };
+                if (!silent) {
+                    showToast('Perubahan konten berhasil dikirim ke server kelas!', 'success');
+                }
+                return true;
+            } catch (err) {
+                console.error('Gagal mengirim konten ke server:', err);
+                cloudSyncStatus = {
+                    state: 'error',
+                    updatedAt: cloudSyncStatus.updatedAt,
+                    message: 'Gagal mengirim konten ke Google Sheets.'
+                };
+                if (!silent) showToast('Gagal menyinkronkan konten ke server.', 'error');
+                return false;
+            }
+        }
+
+        async function loadSharedStateFromServer(showFeedback = false) {
+            const url = (sheetConfig.webhookUrl || HARDCODED_WEBHOOK_URL || '').trim();
+            if (!url.startsWith('http')) return false;
+
+            cloudSyncStatus = {
+                state: 'loading',
+                updatedAt: cloudSyncStatus.updatedAt,
+                message: 'Memuat konten terbaru dari server...'
+            };
+
+            try {
+                const res = await fetch(`${url}?action=get_state&t=${Date.now()}`, {
+                    redirect: 'follow'
+                });
+                const json = await res.json();
+
+                if (json.status === 'empty' || !json.data) {
+                    cloudSyncStatus = {
+                        state: 'empty',
+                        updatedAt: '',
+                        message: 'Server belum berisi konten. Login Guru lalu klik Push Konten.'
+                    };
+                    if (showFeedback) {
+                        showToast('Tab LMS_STATE di server masih kosong. Gunakan tombol Push Konten.', 'info');
+                    }
+                    return false;
+                }
+
+                if (json.status === 'success' && json.data) {
+                    const d = json.data;
+                    const localExpandMap = {};
+                    const localFileMap = collectLocalFileDataMap(meetings);
+                    meetings.forEach(m => { localExpandMap[m.id] = m.expanded; });
+
+                    if (d.courseInfo) courseInfo = { ...DEFAULT_COURSE_INFO, ...d.courseInfo };
+                    if (d.teacherGreeting) teacherGreeting = { ...DEFAULT_TEACHER_GREETING, ...d.teacherGreeting };
+                    if (Array.isArray(d.users) && d.users.length > 0) USERS_DB = d.users;
+
+                    if (Array.isArray(d.meetings) && d.meetings.length > 0) {
+                        meetings = d.meetings.map((m, idx) => {
+                            const restored = {
+                                ...m,
+                                modelCode: m.modelCode || 'CAFE',
+                                expanded: localExpandMap[m.id] !== undefined ? localExpandMap[m.id] : (idx === 0),
+                                activeSections: Array.isArray(m.activeSections) ? m.activeSections : [...DEFAULT_SECTION_KEYS],
+                                game: m.game || { desc: 'Mainkan game edukasi interaktif berikut.', items: [] }
+                            };
+                            Object.keys(restored).forEach(secKey => {
+                                if (restored[secKey] && Array.isArray(restored[secKey].items)) {
+                                    restored[secKey].items.forEach(item => {
+                                        const localFile = localFileMap[item.id];
+                                        if (localFile && item.fileName === localFile.fileName && !item.fileDataUrl) {
+                                            item.fileDataUrl = localFile.fileDataUrl;
+                                        }
+                                    });
+                                }
+                            });
+                            return restored;
+                        });
+                    }
+
+                    saveState();
+                    cloudSyncStatus = {
+                        state: 'synced',
+                        updatedAt: json.updatedAt || new Date().toISOString(),
+                        message: `Konten terbaru dimuat dari server (${formatNow()})`
+                    };
+                    reRenderPreservingAuthInputs();
+                    if (showFeedback) showToast('Konten terbaru berhasil dimuat dari server!', 'success');
+                    return true;
+                }
+
+                cloudSyncStatus = {
+                    state: 'error',
+                    updatedAt: cloudSyncStatus.updatedAt,
+                    message: json.message || 'Format respons server tidak dikenali.'
+                };
+                if (showFeedback) showToast('Gagal memuat konten dari server.', 'warning');
+                return false;
+            } catch (err) {
+                console.warn('Tidak bisa mengambil data server, memakai cache lokal:', err);
+                cloudSyncStatus = {
+                    state: 'error',
+                    updatedAt: cloudSyncStatus.updatedAt,
+                    message: 'Tidak dapat terhubung ke server (memakai cache lokal).'
+                };
+                if (showFeedback) showToast('Gagal menghubungi server. Pastikan Apps Script sudah di-deploy ulang.', 'error');
+                return false;
+            }
+        }
+
         /**
          * ============================================================================
          * 4. PERSISTENSI DATA & TANGKAP URL WEBHOOK OTOMATIS DARI LINK KELAS
@@ -1872,6 +2089,7 @@
             teacherGreeting.title = document.getElementById('greet-title').value.trim();
             teacherGreeting.message = document.getElementById('greet-message').value.trim();
             saveState();
+            syncSharedStateToServer();
             closeModal();
             showToast('Sapaan guru berhasil diperbarui!', 'success');
             renderApp();
@@ -2851,6 +3069,9 @@
                 text
             });
             saveState();
+            if (currentUser.role === 'guru') {
+                syncSharedStateToServer(true);
+            }
 
             if (currentUser.role === 'siswa') {
                 recordAndSyncToGoogleSheets({
@@ -3015,6 +3236,7 @@
             courseInfo.title = document.getElementById('edit-course-title').value.trim();
             courseInfo.description = document.getElementById('edit-course-desc').value.trim();
             saveState();
+            syncSharedStateToServer();
             closeModal();
             showToast('Informasi kursus berhasil diperbarui!', 'success');
             renderApp();
@@ -3067,6 +3289,7 @@
                 diskusi: { desc: 'Forum diskusi kelas.', items: [] }
             });
             saveState();
+            syncSharedStateToServer();
             closeModal();
             showToast('Pertemuan baru ditambahkan!', 'success');
             renderApp();
@@ -3086,6 +3309,7 @@
             meeting.activeSections[idx] = meeting.activeSections[targetIdx];
             meeting.activeSections[targetIdx] = temp;
             saveState();
+            syncSharedStateToServer(true);
             renderApp();
         }
 
@@ -3134,6 +3358,7 @@
             }
             meeting.activeSections = meeting.activeSections.filter(k => k !== sectionKey);
             saveState();
+            syncSharedStateToServer();
             closeModal();
             showToast('Bagian isi pertemuan berhasil dihapus!', 'success');
             renderApp();
@@ -3240,6 +3465,7 @@
             }
             meeting.expanded = true;
             saveState();
+            syncSharedStateToServer();
             closeModal();
             showToast(`Bagian "${SECTION_CATALOG[sectionKey]?.title || sectionKey}" berhasil ditambahkan!`, 'success');
             renderApp();
@@ -3273,6 +3499,7 @@
             meeting.expanded = true;
 
             saveState();
+            syncSharedStateToServer();
             closeModal();
             showToast(`Bagian baru "${rawTitle}" berhasil ditambahkan!`, 'success');
             renderApp();
@@ -3313,6 +3540,7 @@
             m.title = document.getElementById('edit-meeting-title').value.trim();
             m.modelCode = document.getElementById('edit-meeting-model').value || 'CAFE';
             saveState();
+            syncSharedStateToServer();
             closeModal();
             showToast('Pertemuan diperbarui!', 'success');
             renderApp();
@@ -3354,6 +3582,7 @@
             meeting[sectionKey].title = document.getElementById('edit-section-title-input').value.trim().toUpperCase();
             meeting[sectionKey].desc = document.getElementById('edit-section-desc-input').value.trim();
             saveState();
+            syncSharedStateToServer();
             closeModal();
             showToast('Judul & teks bagian diperbarui!', 'success');
             renderApp();
@@ -3362,6 +3591,7 @@
         function deleteMeeting(meetingId) {
             meetings = meetings.filter(m => m.id !== meetingId);
             saveState();
+            syncSharedStateToServer();
             renderApp();
         }
 
@@ -3369,6 +3599,7 @@
             const m = meetings.find(x => x.id === meetingId);
             m[sectionKey].items = m[sectionKey].items.filter(i => i.id !== itemId);
             saveState();
+            syncSharedStateToServer();
             renderApp();
         }
 
@@ -3465,12 +3696,18 @@
                                         <div class="text-xs text-sky-950">
                                             <strong>Bagikan Link Kelas ke Siswa:</strong> Agar HP/laptop siswa otomatis terhubung ke Google Spreadsheet Anda tanpa perlu mengatur URL manual, bagikan tautan kelas ini:
                                         </div>
-                                        <div class="flex items-center gap-2 shrink-0">
+                                        <div class="flex flex-wrap items-center gap-2 shrink-0">
                                             ${pendingRecords.length > 0 ? `
                                                 <button type="button" onclick="retryPendingSyncs()" class="px-3 py-2 rounded-xl bg-amber-400 text-stone-950 text-xs font-bold">
                                                     Kirim Ulang (${pendingRecords.length})
                                                 </button>
                                             ` : ''}
+                                            <button type="button" onclick="loadSharedStateFromServer(true)" class="px-3.5 py-2 rounded-xl bg-white hover:bg-stone-100 border border-stone-300 text-stone-800 text-xs font-bold flex items-center gap-1.5">
+                                                <i class="fas fa-sync-alt text-sky-600"></i> Tarik dari Server
+                                            </button>
+                                            <button type="button" onclick="syncSharedStateToServer(false)" class="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-500 text-stone-950 text-xs font-bold flex items-center gap-1.5">
+                                                <i class="fas fa-cloud-upload-alt"></i> Push Konten ke Server
+                                            </button>
                                             <button type="button" onclick="copyStudentSyncLink()" class="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold flex items-center gap-1.5">
                                                 <i class="fas fa-share-nodes"></i> Salin Link Kelas Siswa
                                             </button>
@@ -3577,6 +3814,7 @@
             saveState();
             showToast('URL Google Apps Script berhasil disimpan!', 'success');
             renderApp();
+            loadSharedStateFromServer(true);
         }
 
         function copyStudentSyncLink() {
@@ -3966,6 +4204,10 @@
 
             if (savedOk) {
                 showToast(fileFields.fileName ? `E-Book "${fileFields.fileName}" berhasil diunggah!` : 'Konten baru ditambahkan!', 'success');
+                syncSharedStateToServer(true);
+                if (fileFields.fileName) {
+                    showToast('File lokal tidak ikut tersinkron ke perangkat lain. Gunakan link Google Drive agar tampil di semua akun.', 'warning');
+                }
             }
             renderApp();
         }
@@ -4093,6 +4335,7 @@
             pendingUploadedFile = null;
             removeExistingItemFile = false;
             saveState();
+            syncSharedStateToServer();
             closeModal();
             showToast('Perubahan disimpan!', 'success');
             renderApp();
@@ -4125,34 +4368,107 @@
         }
 
         function openAppsScriptGuideModal() {
-            const scriptCode = `function doPost(e) {
+            const scriptCode = `const STATE_SHEET_NAME = 'LMS_STATE';
+const CHUNK_SIZE = 40000;
+
+function getOrCreateSheet(ss, name, headers) {
+  var sheet = ss.getSheetByName(name);
+  if (!sheet) {
+    sheet = ss.insertSheet(name);
+    if (headers && headers.length) {
+      sheet.appendRow(headers);
+      sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#b7e1cd').setHorizontalAlignment('center');
+      sheet.setFrozenRows(1);
+    }
+  }
+  return sheet;
+}
+
+function doGet(e) {
+  try {
+    var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : 'get_state';
+    if (action !== 'get_state') {
+      return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: 'Action tidak dikenal' }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ss.getSheetByName(STATE_SHEET_NAME);
+    if (!sheet || sheet.getLastRow() < 2) {
+      return ContentService.createTextOutput(JSON.stringify({ status: 'empty', data: null }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    var rows = sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getValues();
+    var updatedAt = '';
+    var chunks = [];
+
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i][0] === 'STATE_META') updatedAt = String(rows[i][1] || '');
+      else if (rows[i][0] === 'STATE_CHUNK') chunks.push(String(rows[i][1] || ''));
+    }
+
+    var jsonStr = chunks.join('');
+    if (!jsonStr) {
+      return ContentService.createTextOutput(JSON.stringify({ status: 'empty', data: null }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    return ContentService.createTextOutput(JSON.stringify({
+      status: 'success',
+      updatedAt: updatedAt,
+      data: JSON.parse(jsonStr)
+    })).setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: err.toString() }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
+
+function doPost(e) {
   var lock = LockService.getScriptLock();
   lock.tryLock(10000);
 
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var data = JSON.parse(e.postData.contents);
+    var body = JSON.parse(e.postData.contents);
 
-    var rawMeeting = data.meetingTitle ? String(data.meetingTitle) : "Umum";
-    var sheetName = rawMeeting.split(":")[0].replace(/[:\\\\/?*\\[\\]]/g, "-").trim() || "Umum";
+    if (body.action === 'save_state') {
+      var stateSheet = getOrCreateSheet(ss, STATE_SHEET_NAME, ['Key', 'Value']);
+      var jsonStr = JSON.stringify(body.state || {});
+      var rowsToWrite = [['STATE_META', new Date().toISOString()]];
 
-    var sheet = ss.getSheetByName(sheetName);
-    if (!sheet) {
-      sheet = ss.insertSheet(sheetName);
-      var headers = ["ID Rekap", "Waktu", "Nama Siswa", "NIS / NIM", "Pertemuan", "Kategori", "Judul Item", "Hasil / Skor", "Detail Jawaban"];
-      sheet.appendRow(headers);
-      sheet.getRange(1, 1, 1, headers.length).setFontWeight("bold").setBackground("#b7e1cd").setHorizontalAlignment("center");
-      sheet.setFrozenRows(1);
+      for (var i = 0; i < jsonStr.length; i += CHUNK_SIZE) {
+        rowsToWrite.push(['STATE_CHUNK', jsonStr.substring(i, i + CHUNK_SIZE)]);
+      }
+
+      stateSheet.clearContents();
+      stateSheet.getRange(1, 1, 1, 2).setValues([['Key', 'Value']]).setFontWeight('bold');
+      stateSheet.getRange(2, 1, rowsToWrite.length, 2).setValues(rowsToWrite);
+
+      return ContentService.createTextOutput(JSON.stringify({ status: 'success', chunks: rowsToWrite.length - 1 }))
+        .setMimeType(ContentService.MimeType.JSON);
     }
+
+    var data = body.action === 'log_record' ? body.record : body;
+    var rawMeeting = data.meetingTitle ? String(data.meetingTitle) : 'Umum';
+    var sheetName = rawMeeting.split(':')[0].replace(/[:\\\\/?*\\[\\]]/g, '-').trim() || 'Umum';
+
+    var sheet = getOrCreateSheet(ss, sheetName, [
+      'ID Rekap', 'Waktu', 'Nama Siswa', 'NIS / NIM',
+      'Pertemuan', 'Kategori', 'Judul Item', 'Hasil / Skor', 'Detail Jawaban'
+    ]);
 
     sheet.appendRow([
       data.id, data.timestamp, data.studentName, data.studentId,
       sheetName, data.category, data.itemTitle, data.scoreOrStatus, data.detail
     ]);
 
-    return ContentService.createTextOutput(JSON.stringify({ status: "success", sheet: sheetName })).setMimeType(ContentService.MimeType.JSON);
+    return ContentService.createTextOutput(JSON.stringify({ status: 'success', sheet: sheetName }))
+      .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({ status: "error", message: err.toString() })).setMimeType(ContentService.MimeType.JSON);
+    return ContentService.createTextOutput(JSON.stringify({ status: 'error', message: err.toString() }))
+      .setMimeType(ContentService.MimeType.JSON);
   } finally {
     lock.releaseLock();
   }
@@ -4216,6 +4532,7 @@
             try {
                 loadState();
                 renderApp();
+                loadSharedStateFromServer();
             } catch (initError) {
                 console.error('Gagal menginisialisasi LMS PLTS:', initError);
                 const appEl = document.getElementById('app');
