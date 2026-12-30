@@ -1025,6 +1025,8 @@
         let studentRecords = [...DEFAULT_STUDENT_RECORDS];
         let authLogs = [...DEFAULT_AUTH_LOGS];
         let timeSpentLogs = [...DEFAULT_TIME_LOGS];
+        let pendingUsers = [];
+        let pendingPosts = [];
 
         // State UI & Timer Analytics
         let currentUser = null;
@@ -1259,7 +1261,7 @@
             message: 'Menunggu sinkronisasi server...'
         };
 
-        function sanitizeMeetingsForCloud(list) {
+      function sanitizeMeetingsForCloud(list) {
             return list.map(m => {
                 const clone = JSON.parse(JSON.stringify(m));
                 delete clone.expanded; // status buka/tutup accordion cukup lokal per perangkat
@@ -1268,6 +1270,10 @@
                         clone[key].items.forEach(item => {
                             // Hapus Base64 file lokal agar tidak melampaui batas ukuran sel Google Sheets
                             if (item.fileDataUrl) delete item.fileDataUrl;
+                            // Balasan diskusi baru disimpan terpusat di tab LMS_DISCUSSIONS
+                            if (Array.isArray(item.posts)) {
+                                item.posts = item.posts.filter(p => !(p && typeof p.id === 'string' && p.id.startsWith('dpost-')));
+                            }
                         });
                     }
                 });
@@ -1329,6 +1335,87 @@
             }
         }
 
+       async function syncRegisteredUserToServer(user) {
+            const url = (sheetConfig.webhookUrl || HARDCODED_WEBHOOK_URL || '').trim();
+            if (!url.startsWith('http') || !user || !user.username) return false;
+            try {
+                await fetch(url, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify({
+                        action: 'register_user',
+                        user
+                    })
+                });
+                return true;
+            } catch (err) {
+                console.warn('Gagal mengirim akun baru ke server:', err);
+                return false;
+            }
+        }
+
+        async function syncDiscussionPostToServer(postPayload) {
+            const url = (sheetConfig.webhookUrl || HARDCODED_WEBHOOK_URL || '').trim();
+            if (!url.startsWith('http') || !postPayload || !postPayload.id) return false;
+            try {
+                await fetch(url, {
+                    method: 'POST',
+                    mode: 'no-cors',
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify({
+                        action: 'add_discussion_post',
+                        post: postPayload
+                    })
+                });
+                return true;
+            } catch (err) {
+                console.warn('Gagal mengirim balasan diskusi ke server:', err);
+                return false;
+            }
+        }
+
+        function mergeUsersLists(baseUsers, cloudUsers, localPending) {
+            const merged = [];
+            const seen = new Set();
+            const add = u => {
+                if (!u || !u.username) return;
+                const key = String(u.username).trim().toLowerCase();
+                if (!key || seen.has(key)) return;
+                seen.add(key);
+                merged.push(u);
+            };
+            (baseUsers || []).forEach(add);
+            (cloudUsers || []).forEach(add);
+            (localPending || []).forEach(add);
+            return merged;
+        }
+
+        function mergeDiscussionPostsIntoMeetings(meetingList, cloudPosts, localPending) {
+            const allPosts = [...(cloudPosts || []), ...(localPending || [])];
+            allPosts.forEach(entry => {
+                if (!entry || !entry.id || !entry.meetingId || !entry.itemId) return;
+                const meeting = meetingList.find(m => m.id === entry.meetingId);
+                if (!meeting) return;
+                Object.keys(meeting).forEach(secKey => {
+                    if (meeting[secKey] && Array.isArray(meeting[secKey].items)) {
+                        const item = meeting[secKey].items.find(i => i.id === entry.itemId);
+                        if (!item) return;
+                        if (!Array.isArray(item.posts)) item.posts = [];
+                        if (!item.posts.some(p => p && p.id === entry.id)) {
+                            item.posts.push({
+                                id: entry.id,
+                                author: entry.author || '',
+                                role: entry.role || 'siswa',
+                                time: entry.time || '',
+                                text: entry.text || ''
+                            });
+                        }
+                    }
+                });
+            });
+        }
+
         async function syncSharedStateToServer(silent = false) {
             const url = (sheetConfig.webhookUrl || HARDCODED_WEBHOOK_URL || '').trim();
             if (!url.startsWith('http')) {
@@ -1354,7 +1441,7 @@
                             courseInfo,
                             teacherGreeting,
                             meetings: sanitizeMeetingsForCloud(meetings),
-                            users: USERS_DB
+                            users: USERS_DB.filter(u => !u.selfRegistered)
                         }
                     })
                 });
@@ -1395,7 +1482,11 @@
                 });
                 const json = await res.json();
 
-                if (json.status === 'empty' || !json.data) {
+                const cloudUsers = Array.isArray(json.registeredUsers) ? json.registeredUsers : [];
+                const cloudPosts = Array.isArray(json.discussionPosts) ? json.discussionPosts : [];
+                const hasCloudExtras = cloudUsers.length > 0 || cloudPosts.length > 0;
+
+                if ((json.status === 'empty' || !json.data) && !hasCloudExtras) {
                     cloudSyncStatus = {
                         state: 'empty',
                         updatedAt: '',
@@ -1407,15 +1498,17 @@
                     return false;
                 }
 
+                const localExpandMap = {};
+                const localFileMap = collectLocalFileDataMap(meetings);
+                meetings.forEach(m => { localExpandMap[m.id] = m.expanded; });
+
+                let baseUsers = USERS_DB.filter(u => !u.selfRegistered);
+
                 if (json.status === 'success' && json.data) {
                     const d = json.data;
-                    const localExpandMap = {};
-                    const localFileMap = collectLocalFileDataMap(meetings);
-                    meetings.forEach(m => { localExpandMap[m.id] = m.expanded; });
-
                     if (d.courseInfo) courseInfo = { ...DEFAULT_COURSE_INFO, ...d.courseInfo };
                     if (d.teacherGreeting) teacherGreeting = { ...DEFAULT_TEACHER_GREETING, ...d.teacherGreeting };
-                    if (Array.isArray(d.users) && d.users.length > 0) USERS_DB = d.users;
+                    if (Array.isArray(d.users) && d.users.length > 0) baseUsers = d.users;
 
                     if (Array.isArray(d.meetings) && d.meetings.length > 0) {
                         meetings = d.meetings.map((m, idx) => {
@@ -1439,25 +1532,36 @@
                             return restored;
                         });
                     }
-
-                    saveState();
-                    cloudSyncStatus = {
-                        state: 'synced',
-                        updatedAt: json.updatedAt || new Date().toISOString(),
-                        message: `Konten terbaru dimuat dari server (${formatNow()})`
-                    };
-                    reRenderPreservingAuthInputs();
-                    if (showFeedback) showToast('Konten terbaru berhasil dimuat dari server!', 'success');
-                    return true;
                 }
 
+                // Bersihkan antrean yang sudah terkonfirmasi di server & kirim ulang yang belum
+                const confirmedUserSet = new Set(
+                    [...baseUsers, ...cloudUsers]
+                        .filter(u => u && u.username)
+                        .map(u => String(u.username).trim().toLowerCase())
+                );
+                pendingUsers = pendingUsers.filter(u => u && u.username && !confirmedUserSet.has(String(u.username).trim().toLowerCase()));
+                pendingUsers.forEach(u => { syncRegisteredUserToServer(u); });
+
+                USERS_DB = mergeUsersLists(baseUsers, cloudUsers, pendingUsers);
+
+                const confirmedPostIds = new Set(cloudPosts.map(p => p.id));
+                pendingPosts = pendingPosts.filter(p => p && p.id && !confirmedPostIds.has(p.id));
+                pendingPosts.forEach(p => { syncDiscussionPostToServer(p); });
+
+                mergeDiscussionPostsIntoMeetings(meetings, cloudPosts, pendingPosts);
+
+                saveState();
                 cloudSyncStatus = {
-                    state: 'error',
-                    updatedAt: cloudSyncStatus.updatedAt,
-                    message: json.message || 'Format respons server tidak dikenali.'
+                    state: json.status === 'success' ? 'synced' : 'empty',
+                    updatedAt: json.updatedAt || new Date().toISOString(),
+                    message: json.status === 'success'
+                        ? `Konten terbaru dimuat dari server (${formatNow()})`
+                        : 'Akun & diskusi dimuat (LMS_STATE masih kosong).'
                 };
-                if (showFeedback) showToast('Gagal memuat konten dari server.', 'warning');
-                return false;
+                reRenderPreservingAuthInputs();
+                if (showFeedback) showToast('Konten terbaru berhasil dimuat dari server!', 'success');
+                return true;
             } catch (err) {
                 console.warn('Tidak bisa mengambil data server, memakai cache lokal:', err);
                 cloudSyncStatus = {
@@ -1516,6 +1620,8 @@
                     if (Array.isArray(parsed.studentRecords)) studentRecords = parsed.studentRecords;
                     if (Array.isArray(parsed.authLogs)) authLogs = parsed.authLogs;
                     if (Array.isArray(parsed.timeSpentLogs)) timeSpentLogs = parsed.timeSpentLogs;
+                    if (Array.isArray(parsed.pendingUsers)) pendingUsers = parsed.pendingUsers;
+                    if (Array.isArray(parsed.pendingPosts)) pendingPosts = parsed.pendingPosts;
                 }
             } catch (err) {
                 console.error('Gagal memuat state dari localStorage:', err);
@@ -1534,7 +1640,9 @@
                     completedItems,
                     studentRecords,
                     authLogs,
-                    timeSpentLogs
+                    timeSpentLogs,
+                    pendingUsers,
+                    pendingPosts
                 };
                 localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
                 return true;
@@ -1796,7 +1904,7 @@
             }
         }
 
-        function handleRegister(e) {
+async function handleRegister(e) {
             e.preventDefault();
             const role = document.querySelector('input[name="reg-role"]:checked')?.value || 'siswa';
             const name = document.getElementById('reg-name').value.trim();
@@ -1810,24 +1918,57 @@
                 return;
             }
 
-            const newUser = { username, password, name, role, idNumber, classOrDept };
-            USERS_DB.push(newUser);
-            currentUser = { ...newUser };
-            authLogs.unshift({
-                id: 'LOG-' + Date.now(),
-                timestamp: formatNow(),
-                name: currentUser.name,
-                idNumber: currentUser.idNumber,
-                role: currentUser.role,
-                action: 'Login ke LMS (Akun Baru)',
-                durationText: 'Aktif'
-            });
-            saveState();
-            startSessionTimer();
-            authMode = 'login';
-            activeTab = 'course';
-            showToast(`Pendaftaran berhasil! Selamat datang, ${currentUser.name}.`, 'success');
-            renderApp();
+            const submitBtn = e.submitter || null;
+            if (submitBtn) submitBtn.disabled = true;
+
+            try {
+                const url = (sheetConfig.webhookUrl || HARDCODED_WEBHOOK_URL || '').trim();
+                if (url.startsWith('http')) {
+                    const controller = new AbortController();
+                    const timer = setTimeout(() => controller.abort(), 3500);
+                    try {
+                        const res = await fetch(`${url}?action=get_users&t=${Date.now()}`, {
+                            redirect: 'follow',
+                            signal: controller.signal
+                        });
+                        const json = await res.json();
+                        if (Array.isArray(json.registeredUsers)) {
+                            USERS_DB = mergeUsersLists(USERS_DB, json.registeredUsers, pendingUsers);
+                            if (USERS_DB.some(u => u.username.toLowerCase() === username)) {
+                                showToast(`Username "${username}" sudah digunakan di server.`, 'error');
+                                return;
+                            }
+                        }
+                    } catch (_) {
+                        // Jika offline / timeout / script versi lama, lanjutkan pendaftaran lokal + kirim
+                    } finally {
+                        clearTimeout(timer);
+                    }
+                }
+
+                const newUser = { username, password, name, role, idNumber, classOrDept, selfRegistered: true };
+                USERS_DB.push(newUser);
+                pendingUsers.push(newUser);
+                currentUser = { ...newUser };
+                authLogs.unshift({
+                    id: 'LOG-' + Date.now(),
+                    timestamp: formatNow(),
+                    name: currentUser.name,
+                    idNumber: currentUser.idNumber,
+                    role: currentUser.role,
+                    action: 'Login ke LMS (Akun Baru)',
+                    durationText: 'Aktif'
+                });
+                saveState();
+                syncRegisteredUserToServer(newUser);
+                startSessionTimer();
+                authMode = 'login';
+                activeTab = 'course';
+                showToast(`Pendaftaran berhasil! Selamat datang, ${currentUser.name}.`, 'success');
+                renderApp();
+            } finally {
+                if (submitBtn) submitBtn.disabled = false;
+            }
         }
 
         function quickFillLogin(user, pass) {
@@ -3014,15 +3155,15 @@
             closeModal();
         }
 
-        function renderDiscussionModal(meeting, item) {
+function renderDiscussionModal(meeting, item) {
             const posts = item.posts || [];
             document.getElementById('modal-root').innerHTML = `
                 <div class="fixed inset-0 bg-stone-900/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
                     <div class="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-stone-200 overflow-hidden">
                         <div class="bg-stone-900 text-white px-6 py-4 flex items-center justify-between border-b-2 border-amber-400">
                             <div>
-                                <div class="text-[11px] uppercase tracking-wider text-amber-300 font-semibold">${meeting.title} · Forum Diskusi</div>
-                                <h3 class="text-base sm:text-lg font-bold mt-0.5">${item.title}</h3>
+                                <div class="text-[11px] uppercase tracking-wider text-amber-300 font-semibold">${escapeHtml(meeting.title || '')} · Forum Diskusi</div>
+                                <h3 class="text-base sm:text-lg font-bold mt-0.5">${escapeHtml(item.title || '')}</h3>
                             </div>
                             <button onclick="closeModal()" class="text-white/80 hover:text-white p-1.5"><i class="fas fa-times text-lg"></i></button>
                         </div>
@@ -3035,10 +3176,10 @@
                                 ${posts.length === 0 ? `<p class="text-xs text-stone-400 text-center py-4">Belum ada tanggapan diskusi.</p>` : posts.map(p => `
                                     <div class="p-3.5 rounded-xl border ${p.role === 'guru' ? 'bg-amber-50/50 border-amber-200' : 'bg-white border-stone-200'}">
                                         <div class="flex items-center justify-between mb-1">
-                                            <span class="text-xs font-bold text-stone-800">${p.author} (${p.role === 'guru' ? 'Guru' : 'Siswa'})</span>
-                                            <span class="text-[11px] text-stone-400">${p.time}</span>
+                                            <span class="text-xs font-bold text-stone-800">${escapeHtml(p.author || '')} (${p.role === 'guru' ? 'Guru' : 'Siswa'})</span>
+                                            <span class="text-[11px] text-stone-400">${escapeHtml(p.time || '')}</span>
                                         </div>
-                                        <p class="text-xs sm:text-sm text-stone-700">${p.text}</p>
+                                        <p class="text-xs sm:text-sm text-stone-700">${escapeHtml(p.text || '')}</p>
                                     </div>
                                 `).join('')}
                             </div>
@@ -3054,24 +3195,50 @@
             `;
         }
 
+        function findMeetingItemAnySection(meeting, itemId) {
+            if (!meeting) return null;
+            if (meeting.diskusi && Array.isArray(meeting.diskusi.items)) {
+                const found = meeting.diskusi.items.find(i => i.id === itemId);
+                if (found) return found;
+            }
+            const keys = Object.keys(meeting);
+            for (let i = 0; i < keys.length; i++) {
+                const sec = meeting[keys[i]];
+                if (sec && Array.isArray(sec.items)) {
+                    const found = sec.items.find(it => it.id === itemId);
+                    if (found) return found;
+                }
+            }
+            return null;
+        }
+
         function submitDiscussionReply(e, meetingId, itemId) {
             e.preventDefault();
             const meeting = meetings.find(m => m.id === meetingId);
-            const item = meeting.diskusi.items.find(i => i.id === itemId);
+            const item = findMeetingItemAnySection(meeting, itemId);
+            if (!meeting || !item) return;
+
             const text = document.getElementById('forum-reply-input').value.trim();
             if (!text) return;
 
-            item.posts.push({
-                id: 'post-' + Date.now(),
+            const newPost = {
+                id: 'dpost-' + Date.now() + '-' + Math.floor(100 + Math.random() * 900),
                 author: currentUser.name,
                 role: currentUser.role,
-                time: 'Baru saja',
+                time: formatNow(),
                 text
-            });
+            };
+            if (!Array.isArray(item.posts)) item.posts = [];
+            item.posts.push(newPost);
+
+            const postPayload = {
+                ...newPost,
+                meetingId: meeting.id,
+                itemId: item.id
+            };
+            pendingPosts.push(postPayload);
             saveState();
-            if (currentUser.role === 'guru') {
-                syncSharedStateToServer(true);
-            }
+            syncDiscussionPostToServer(postPayload);
 
             if (currentUser.role === 'siswa') {
                 recordAndSyncToGoogleSheets({
